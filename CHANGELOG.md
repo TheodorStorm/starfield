@@ -5,36 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.6.0-rc.0] - Local candidate
+## [2.6.0] - 2026-12-15
 
 ### Added
-- Try the optional `@byteventures/starfield/webgl` entry. Choose Canvas 2D, strict WebGL 2 or capability-based fallback at construction. Read the actual renderer through `renderer`.
-- Compare renderers on the same frozen scene under Setup. The default import keeps Canvas 2D and excludes WebGL shader code.
-- Handle WebGL context loss, restore playback and report failures through the canvas `starfielderror` event.
-
-## [2.5.0] - Unreleased
-
-### Added
-- Choose seven named presets, retain visual overrides and remove them with `clearOverride()`.
-- Blend scenes with `transitionTo()` and add seeded clouds with `nebula`.
-- Export the selected preset and explicit settings from the playground.
-
-## [2.4.0] - Unreleased
-
-### Added
-- Fit embedded canvases with `resizeMode` and tune backing resolution with `pixelRatio`.
-- Steer using `pointerParallax`, trigger and cancel timed jumps, and read `effectiveSpeed`.
-- Try the Warp and Setup controls or the two independent fields in `examples/warp.html`.
-
-## [2.3.0] - Unreleased
-
-### Added
-- Set `glow` and `cameraDrift` from 0 to 1. Both default to zero.
-- Choose a `targetFPS` from 15 to 240 and read the actual population with `getStarCount()`.
-- Explore seven editable previews, the complete settings panel and code export in the demo.
+- Choose seven presets, blend scenes with `transitionTo()` and clear individual visual overrides with `clearOverride()`. Add seeded nebulae, glow and camera drift.
+- Trigger and cancel a timed warp, read `effectiveSpeed` and steer with `pointerParallax`.
+- Fit a parent container with `resizeMode` and tune backing resolution with `pixelRatio`.
+- Set `targetFPS` from 15 to 240 and read the active population with `getStarCount()`.
+- Try the experimental `@byteventures/starfield/webgl` entry for strict WebGL 2 or automatic capability detection. Read the selected backend through `renderer`. Canvas 2D remains the default.
+- Compare renderers, edit presets and export working snippets in the [playground](https://theodorstorm.github.io/starfield/).
 
 ### Changed
-- Automatic density now searches for a sustainable count even at the display refresh limit. Set `maxStarCount` to constrain growth. Numeric starting counts retain their separate calibration policy.
+- Automatic density searches for a sustainable count up to `maxStarCount`, even when the display limits FPS. Numeric starting counts retain their separate calibration policy.
 - Playback follows system reduced motion by default. Choose `reducedMotion: 'always'` for a static field or `'never'` for animation. Hidden tabs suspend playback and calibration.
 - Invalid updates throw before changing live state. Supply booleans for `debug` and `autoStart`.
 
@@ -198,7 +180,7 @@ const starfield = new Starfield('#canvas', {
 - TypeScript support with full type definitions
 - ES Module distribution
 
-[2.3.0]: https://github.com/TheodorStorm/starfield/compare/v2.2.0...HEAD
+[2.6.0]: https://github.com/TheodorStorm/starfield/compare/v2.2.0...v2.6.0
 [2.2.0]: https://github.com/TheodorStorm/starfield/compare/v2.1.0...v2.2.0
 [2.0.3]: https://github.com/byteventures/starfield/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/byteventures/starfield/compare/v2.0.1...v2.0.2

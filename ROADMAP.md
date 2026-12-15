@@ -1,21 +1,21 @@
 # Starfield roadmap
 
-**Starting point** — [v2.2.0](https://github.com/TheodorStorm/starfield/releases/tag/v2.2.0) ships a dependency-free Canvas 2D starfield with adaptive counts, edge-aware recycling and finite trails. The versions below are planning targets. Their APIs are proposals and have no scheduled release dates.
+**Starting point** — [v2.2.0](https://github.com/TheodorStorm/starfield/releases/tag/v2.2.0) ships a dependency-free Canvas 2D starfield with adaptive counts, edge-aware recycling and finite trails. The milestones below were combined into v2.6.0.
 
 | Target and detailed plan | What users can do | What the next release needs |
 | --- | --- | --- |
 | [v2.3.0 · Light and motion](./docs/releases/v2.3.0.md) | Fly through steady stars with optional halos and depth-aware drift. Test seven recipes in the playground. | Measured active time, camera geometry and reduced motion |
 | [v2.4.0 · Embedding and interaction](./docs/releases/v2.4.0.md) | Fit a container, choose pixel density, steer and trigger a warp jump | Stable layout, interruptible motion and isolated calibration |
 | [v2.5.0 · Scenes and transitions](./docs/releases/v2.5.0.md) | Select and blend scenes with optional seeded clouds | Reusable scene definitions and reference images |
-| [Renderer milestone · version conditional](./docs/releases/v3.0.0.md) | Compare Canvas 2D and experimental WebGL 2 | Measured hardware benefit and compatibility review |
+| [v2.6.0 · Renderer milestone](./docs/releases/v3.0.0.md) | Compare Canvas 2D and experimental WebGL 2 | Measured hardware benefit and compatibility review |
 
 **Visual direction** — Forward travel through space. Near particles grow and cross the edges while distant points provide orientation. Atmospheric twinkle and meteors belong in the [night sky example](./examples/night-sky.html). The [design review](./docs/feature-review.md) records the rationale.
 
 Follow the [sprint tracker](./docs/sprints.md) for implementation progress and remaining release checks.
 
-## Local status
+## Release status
 
-The v2.3, v2.4 and v2.5 candidates are local. The [renderer trial](./docs/releases/v3.0.0.md) supports a compatible minor release with WebGL 2 behind an optional import. The local v2.6.0-rc.0 keeps Canvas 2D as the default. Stable promotion remains open pending physical device testing and feedback. The public demo follows the latest stable GitHub release.
+v2.6.0 combines the v2.3, v2.4 and v2.5 development milestones with the [renderer work](./docs/releases/v3.0.0.md). Canvas 2D remains the default. WebGL 2 is experimental and available through the optional `/webgl` entry. Broader physical device testing is needed before changing that default. The public demo follows the latest stable GitHub release.
 
 ## What stays stable
 

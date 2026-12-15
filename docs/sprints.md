@@ -22,7 +22,7 @@ A sprint completes one part of a release. Keep version changes separate until th
 | 14 | Renderer milestone | Renderer comparison, snippet round trips and compatibility review. | Verified locally |
 | 15 | Renderer final | Minimize default imports, prove hardware and memory results and verify disposal. Decide version and readiness. | Verified locally |
 
-Local checkpoints include v2.3.0 at `472e865`, v2.4.0 at `697f27d`, and v2.5.0 at `e7116c2`. The [renderer results](releases/v3.0.0.md#local-decision--v260-rc0) support a separate opt-in WebGL entry in v2.6.0-rc.0. Stable promotion needs broader hardware tests. No candidate has been published.
+v2.6.0 combines the local milestones v2.3.0 (`472e865`), v2.4.0 (`697f27d`), v2.5.0 (`e7116c2`) and the [renderer candidate](releases/v3.0.0.md#local-decision--v260-rc0) (`ef4c4ac`). Only v2.6.0 is a public release in this series. WebGL remains opt-in pending broader hardware tests.
 
 Each final sprint follows the [optimization checklist](../ROADMAP.md#final-optimization-sprint), even if the renderer milestone ships as a minor release.
 

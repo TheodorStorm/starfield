@@ -11,7 +11,7 @@ A customizable, performant 3D starfield scroller animation for web projects. Cre
 - 💪 **TypeScript Support** - Full type definitions included
 - ⚡ **Performant** - Uses requestAnimationFrame and canvas optimization
 
-See the [roadmap and release plans](https://github.com/TheodorStorm/starfield/blob/main/ROADMAP.md) for proposed features from v2.3.0 through v3.0.0.
+Version 2.6.0 adds seven presets, scene transitions, warp, pointer steering, adaptive density and an optional experimental WebGL 2 renderer. See the [release notes](https://github.com/TheodorStorm/starfield/releases/tag/v2.6.0).
 
 [Try the latest stable demo](https://theodorstorm.github.io/starfield/). The local playground may include features awaiting release.
 
