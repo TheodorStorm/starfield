@@ -1,0 +1,129 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Optional renderer checks</title>
+<pre id="result">Checking rendering and recovery…</pre>
+<script type="module">
+  import Source from '../src/webgl.js';
+  import Built from '../dist/webgl.js';
+  import { presets } from '../src/scenes.js';
+
+  const result = document.querySelector('#result');
+  const canvas = () => document.createElement('canvas');
+  let checks = 0;
+  const check = (condition, message) => {
+    if (!condition) throw new Error(message);
+    checks++;
+  };
+  const once = (target, event) => new Promise(resolve => target.addEventListener(event, resolve, { once: true }));
+
+  async function run(Field) {
+    const used = canvas();
+    used.getContext('2d');
+    const fallback = new Field(used, { renderer: 'auto', autoStart: false });
+    check(fallback.renderer === 'canvas2d', 'real canvas fallback');
+    fallback.destroy();
+    let threw = false;
+    try { new Field(used, { renderer: 'webgl2' }); } catch { threw = true; }
+    check(threw, 'strict request on 2d canvas');
+    const proto = WebGL2RenderingContext.prototype;
+    for (const method of ['createShader', 'createBuffer', 'createVertexArray', 'createTexture']) {
+      const original = proto[method];
+      try {
+        proto[method] = () => null;
+        const safe = new Field(canvas(), { renderer: 'auto', autoStart: false });
+        check(safe.renderer === 'canvas2d', 'probe failure ' + method);
+        safe.destroy();
+      } finally {
+        proto[method] = original;
+      }
+    }
+    const target = document.body.appendChild(canvas());
+    const field = new Field(target, { renderer: 'webgl2', reducedMotion: 'never', starCount: 150 });
+    const gl = target.getContext('webgl2');
+    const pixel = new Uint8Array(4);
+    function alpha() {
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      return pixel[3];
+    }
+    try {
+      check(field.renderer === 'webgl2', 'selection');
+      check(!Reflect.set(field, 'renderer', 'canvas2d'), 'renderer should be read-only');
+      const limit = field._backend.limit;
+      field._backend.limit = 200;
+      field.resize();
+      check(Math.max(target.width, target.height) === 200, 'resolution limit');
+      field._backend.limit = limit;
+      field.resize();
+      for (const preset of Object.keys(presets)) {
+        field.transitionTo(preset);
+        field._advanceScene(500);
+        field._render();
+        check(alpha() === 255, 'blend alpha ' + preset);
+        field._advanceScene(500);
+        field._render();
+        check(alpha() === 255 && !gl.getError(), 'preset ' + preset);
+      }
+      field.updateConfig({ starCount: 1, glow: 0, nebula: false, background: false, trailEffect: 1 });
+      Object.assign(field.stars[0], { x: 0, y: 0, z: 1, baseSize: 5 });
+      field._render();
+      check(!alpha(), 'transparent backdrop');
+      gl.readPixels(target.width >> 1, target.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      check(pixel[3] > 100, 'missing head');
+      Object.assign(field.stars[0], { x: 20, y: 20, z: 1000, startZ: 1000 });
+      field._render();
+      gl.readPixels(target.width >> 1, target.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      check(!pixel[3], 'residual pixels');
+      let failed = false;
+      try { field.updateConfig({ renderer: 'canvas2d' }); } catch { failed = true; }
+      check(failed && field.renderer === 'webgl2', 'live renderer edit');
+      const ext = gl.getExtension('WEBGL_lose_context');
+      if (ext) {
+        field.transitionTo('aurora', 10000);
+        field.warp({ duration: 10000 });
+        const lost = once(target, 'webglcontextlost');
+        ext.loseContext();
+        await lost;
+        check(field.isRunning && field.animationId === null, 'loss did not suspend');
+        const restored = once(target, 'webglcontextrestored');
+        await new Promise(resolve => setTimeout(resolve, 100));
+        ext.restoreContext();
+        await restored;
+        check(field.animationId !== null && field._blend && field._jump && !gl.getError(), 'recovery');
+        field.stop();
+        const lostPaused = once(target, 'webglcontextlost');
+        ext.loseContext();
+        await lostPaused;
+        const restoredPaused = once(target, 'webglcontextrestored');
+        await new Promise(resolve => setTimeout(resolve, 100));
+        ext.restoreContext();
+        await restoredPaused;
+        check(!field.isRunning && !field.animationId, 'restoration restarted stopped playback');
+      }
+      const timer = window.setTimeout;
+      let timeout;
+      try {
+        window.setTimeout = (fn, delay) => {
+          check(delay === 10000, 'timeout duration');
+          timeout = fn;
+        };
+        target.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      } finally {
+        window.setTimeout = timer;
+      }
+      const error = once(target, 'starfielderror');
+      timeout();
+      check((await error).detail.message.includes('Canvas 2D') && field._backend.lost, 'permanent loss');
+    } finally {
+      field.destroy();
+      target.remove();
+    }
+    check(!field._backend.data && !field.animationId && !field._backend.textures.length, 'teardown');
+  }
+  try {
+    for (const Field of [Source, Built]) await run(Field);
+    result.textContent = 'Passed ' + checks + ' WebGL checks.';
+  } catch (error) {
+    result.textContent = error.message + '\n' + error.stack;
+    throw error;
+  }
+</script>

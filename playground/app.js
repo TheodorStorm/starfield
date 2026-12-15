@@ -1,9 +1,10 @@
-import Starfield from '../src/index.js';
+import Starfield from '../src/webgl.js';
 import { backdrop } from '../src/scenes.js';
 import { scenes } from './scenes.js';
 
 const $ = id => document.getElementById(id);
-const canvas = $('starfield-canvas');
+let canvas = $('starfield-canvas');
+let renderer = 'canvas2d';
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const clone = value => JSON.parse(JSON.stringify(value));
 let options;
@@ -28,7 +29,9 @@ function stats() {
   $('effective').textContent = 'Base ' + field.config.speed.toFixed(2) + ' · Current ' + field.effectiveSpeed.toFixed(2);
   $('pause').textContent = field.isRunning ? 'Pause' : 'Play';
   $('reduced').hidden = !reduced;
-  $('resolution').textContent = canvas.width + ' × ' + canvas.height + ' · Canvas 2D · ' + field._ratio() + '×';
+  const { width = canvas.width, height = canvas.height } = field._backend;
+  const density = field.centerX ? +(width / (field.centerX * 2)).toFixed(2) : 0;
+  $('resolution').textContent = width + ' × ' + height + (field.renderer === 'canvas2d' ? ' · Canvas 2D · ' : ' · WebGL 2 · ') + density + '×';
   const { trial, retryAt, reduceAt } = field.performanceStats;
   const state = !field.isRunning || reduced || field._blend || field._jump || field._settleUntil ? 'Suspended'
     : options.starCount !== 'auto' ? 'Manual start · FPS protection on'
@@ -46,13 +49,38 @@ function stats() {
     : 'Raise Requested stars to add stars now, up to the population cap.';
 }
 
-function recreate(reset = false) {
+function recreate(reset = false, changeRenderer = false) {
   const settings = reset ? {} : field?._overrides;
-  field?.destroy();
-  field = new Starfield(canvas, settings);
-  options = clone(field.config);
-  stats();
+  const running = field?.isRunning;
+  const request = reset ? 'canvas2d' : $('renderer').value;
+  const next = document.createElement('canvas');
+  next.setAttribute('aria-hidden', 'true');
+  next.addEventListener('starfielderror', event => { $('error').textContent = event.detail.message; });
+  canvas.after(next);
+  try {
+    const replacement = new Starfield(next, { ...settings, renderer: request });
+    field?.destroy();
+    canvas.remove();
+    canvas = next;
+    canvas.id = 'starfield-canvas';
+    field = replacement;
+    renderer = request;
+    if (changeRenderer) {
+      if (running) field.start();
+      else { field.stop(); field._render(); }
+    }
+    options = clone(field.config);
+    stats();
+    return true;
+  } catch (error) {
+    next.remove();
+    $('error').textContent = error.message;
+    return false;
+  } finally {
+    $('renderer').value = renderer;
+  }
 }
+$('renderer').onchange = () => { if (recreate(false, true)) refresh(); };
 
 // Keep the requested settings independent of the optimizer's live population.
 function apply(patch) {
@@ -204,7 +232,7 @@ $('overlay').onchange = e => { $('sample').hidden = !e.target.checked; };
 $('auto').onchange = e => { apply({ starCount: e.target.checked ? 'auto' : requested }); syncSliders(); };
 $('motion').onchange = e => apply({ reducedMotion: e.target.value });
 for (const key of ['debug', 'autoStart']) $(key).onchange = e => apply({ [key]: e.target.checked });
-$('restart').onclick = () => { recreate(); refresh(); };
+$('restart').onclick = () => { if (recreate()) refresh(); };
 $('pause').onclick = () => { if (field.isRunning) field.stop(); else field.start(); stats(); };
 $('flyby').onclick = () => { apply({ speed: 4, trailEffect: 0.85 }); syncSliders(); };
 $('disable').onclick = () => {
@@ -340,14 +368,16 @@ $('open').onclick = () => togglePanel(true);
 const dialog = document.querySelector('dialog');
 const snippet = dialog.querySelector('textarea');
 $('code').onclick = () => {
+  const optional = renderer !== 'canvas2d';
+  const settings = { preset, ...field._overrides, ...(optional ? { renderer } : {}) };
   snippet.value = [
     '<style>body { margin: 0; overflow: hidden; } canvas { display: block; }</style>',
     options.resizeMode === 'container'
       ? '<div style="width: 100%; height: 60vh"><canvas id="stars"></canvas></div>'
       : '<canvas id="stars"></canvas>',
     '<script type="module">',
-    "  import Starfield from '@byteventures/starfield';",
-    "  const field = new Starfield('#stars', " + JSON.stringify({ preset, ...field._overrides }, null, 2).replaceAll('\n', '\n  ') + ');',
+    "  import Starfield from '@byteventures/starfield" + (optional ? '/webgl' : '') + "';",
+    "  const field = new Starfield('#stars', " + JSON.stringify(settings, null, 2).replaceAll('\n', '\n  ') + ');',
     ...(options.autoStart ? [] : ['  // Call field.start() when ready.']),
     '</script>',
   ].join('\n');
@@ -369,3 +399,81 @@ refresh();
 motion.addEventListener('change', stats);
 window.addEventListener('resize', () => requestAnimationFrame(stats));
 document.addEventListener('visibilitychange', stats);
+
+// Compare an identical frame on separate canvases. No second simulation or cache writes.
+async function measureFrame(backend) {
+  const preview = document.createElement('canvas');
+  canvas.after(preview);
+  let sample;
+  try {
+    sample = new Starfield(preview, {
+      ...options, renderer: backend, autoStart: false, starCount: 1, pointerParallax: 0,
+    });
+    sample.stars = field.stars;
+    sample.exitingTrails = field.exitingTrails.slice();
+    sample._offsetX = field._offsetX;
+    sample._offsetY = field._offsetY;
+    sample._multiplier = field._multiplier;
+    const intervals = [];
+    const submissions = [];
+    let last;
+    for (let frame = 0; frame < 75; frame++) {
+      const now = await new Promise(requestAnimationFrame);
+      if (interrupted || sample._backend.lost || preview.width !== canvas.width || preview.height !== canvas.height) {
+        throw new Error('Comparison interrupted or resolution mismatch. Try again with a stable viewport.');
+      }
+      const start = performance.now();
+      sample._render();
+      if (frame >= 15) {
+        submissions.push(performance.now() - start);
+        intervals.push(now - last);
+      }
+      last = now;
+    }
+    const p95 = values => values.sort((a, b) => a - b)[56];
+    return { interval: p95(intervals), draw: p95(submissions) };
+  } finally {
+    sample?.destroy();
+    preview.remove();
+  }
+}
+
+let interrupted;
+$('compare').onclick = async () => {
+  const result = $('comparison');
+  if (field._blend) {
+    result.textContent = 'Finish the transition before comparing renderers.';
+    return;
+  }
+  const running = field.isRunning;
+  const count = field.getStarCount();
+  const interrupt = () => { interrupted = true; };
+  interrupted = false;
+  window.addEventListener('resize', interrupt);
+  document.addEventListener('visibilitychange', interrupt);
+  $('panel').inert = true;
+  field.stop();
+  canvas.style.display = 'none';
+  try {
+    result.textContent = 'Measuring Canvas 2D…';
+    const cpu = await measureFrame('canvas2d');
+    result.textContent = 'Measuring WebGL 2…';
+    const gpu = await measureFrame('webgl2');
+    const format = row => row.interval.toFixed(1) + ' / ' + row.draw.toFixed(1) + ' ms';
+    const verdict = gpu.interval < cpu.interval * 0.9 ? 'WebGL 2 had smoother pacing.'
+      : cpu.interval < gpu.interval * 0.9 ? 'Canvas 2D had smoother pacing.' : 'Similar frame pacing.';
+    result.textContent = count + ' stars · ' + verdict + ' P95 frame interval / draw submission — Canvas 2D '
+      + format(cpu) + ', WebGL 2 ' + format(gpu) + '.';
+  } catch (error) {
+    result.textContent = error.message;
+  } finally {
+    window.removeEventListener('resize', interrupt);
+    document.removeEventListener('visibilitychange', interrupt);
+    canvas.style.display = 'block';
+    $('panel').inert = false;
+    if (running) field.start();
+    else field._render();
+    $('compare').focus();
+    stats();
+  }
+};

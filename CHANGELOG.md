@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0-rc.0] - Local candidate
+
+### Added
+- Try the optional `@byteventures/starfield/webgl` entry. Choose Canvas 2D, strict WebGL 2 or capability-based fallback at construction. Read the actual renderer through `renderer`.
+- Compare renderers on the same frozen scene under Setup. The default import keeps Canvas 2D and excludes WebGL shader code.
+- Handle WebGL context loss, restore playback and report failures through the canvas `starfielderror` event.
+
 ## [2.5.0] - Unreleased
 
 ### Added

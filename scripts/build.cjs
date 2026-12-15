@@ -18,7 +18,7 @@ console.log(`Generated version.js: v${pkg.version}`);
 
 // Reject stale output rather than silently packaging or deleting it.
 const dist = path.join(root, 'dist');
-const files = ['index.js', 'index.d.ts', 'version.js', 'Starfield.js', 'scenes.js'];
+const files = ['index.js', 'index.d.ts', 'version.js', 'Starfield.js', 'scenes.js', 'CanvasRenderer.js', 'webgl.js', 'webgl.d.ts'];
 fs.mkdirSync(dist, { recursive: true });
 const stale = fs.readdirSync(dist).filter(file => !files.includes(file));
 if (stale.length) throw new Error('Review unexpected dist files: ' + stale.join(', '));

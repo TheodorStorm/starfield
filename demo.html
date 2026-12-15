@@ -83,6 +83,16 @@
       <section id="setup" aria-label="Setup" hidden>
         <label class="row">Start on creation <input id="autoStart" type="checkbox"></label>
         <label class="row">Log calibration in console <input id="debug" type="checkbox"></label>
+        <label class="row">Renderer
+          <select id="renderer">
+            <option value="canvas2d">Canvas 2D</option>
+            <option value="auto">Auto · experimental</option>
+            <option value="webgl2">WebGL 2 · experimental</option>
+          </select>
+        </label>
+        <p>Auto tries WebGL 2 first and falls back to Canvas 2D. Changing renderer restarts the preview.</p>
+        <button id="compare">Compare renderers</button>
+        <p id="comparison" role="status">Compare the same frozen frame at the current star count. Playback resumes after the test.</p>
         <label class="row">Canvas size
           <select id="fit"><option value="window">Window</option><option value="container">Container</option></select>
         </label>

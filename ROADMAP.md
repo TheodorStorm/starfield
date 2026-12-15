@@ -13,6 +13,10 @@
 
 Follow the [sprint tracker](./docs/sprints.md) for implementation progress and remaining release checks.
 
+## Local status
+
+The v2.3, v2.4 and v2.5 candidates are local. The [renderer trial](./docs/releases/v3.0.0.md) supports a compatible minor release with WebGL 2 behind an optional import. The local v2.6.0-rc.0 keeps Canvas 2D as the default. Stable promotion remains open pending physical device testing and feedback. The public demo follows the latest stable GitHub release.
+
 ## What stays stable
 
 - Keep the default and named `Starfield` exports, the current constructor and the 2.2 visual defaults. New effects and input listeners are opt-in. The playground can showcase combinations without changing the library defaults.

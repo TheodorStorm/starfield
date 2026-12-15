@@ -238,6 +238,30 @@ document.querySelector('#jump').onclick = () => stars.warp({ duration: 3000, int
 - `pointerParallax` ranges from 0 (off) to 1. A passive window listener tracks the pointer inside the canvas even with `pointer-events: none`. Leaving recenters the camera.
 - `warp()` defaults to 3,000 ms and 8× speed. Choose 100–15,000 ms and 1–12×. Retriggering starts from the current multiplier. Read `effectiveSpeed` during the jump or call `cancelWarp()` to restore the latest base speed. Pause and hidden tabs freeze progress. Stopped fields ignore new jumps. Reduced motion cancels jumps and suppresses steering.
 
+### Experimental WebGL 2 support
+
+The default import uses Canvas 2D and leaves the WebGL shaders out of the import graph. The optional entry supports the same presets, playback, sizing and controls.
+
+```js
+import Starfield from '@byteventures/starfield/webgl';
+
+const field = new Starfield('#stars', {
+  renderer: 'auto',
+  preset: 'hyperspace',
+  starCount: 5000,
+});
+console.log(field.renderer);
+```
+
+Choose the renderer when creating the field. The default is `'canvas2d'` on both entries. The optional entry also supports the following choices.
+
+- `'auto'` probes WebGL 2 and its shaders before requesting the destination context. It falls back to Canvas 2D if the probe fails or the browser declines the WebGL context. This tests support. Performance still depends on scene complexity, density, resolution and hardware.
+- `'webgl2'` requires WebGL 2 and throws if unavailable. The read-only `field.renderer` reports the active backend.
+
+In the demo, **Setup → Compare renderers** draws a frozen frame sequentially at the same density. It reports p95 frame interval and time spent submitting draws after warmup. Smaller intervals mean smoother pacing. Submission time excludes GPU completion. Try several counts and repeat close results. The comparison does not change your selection or run on visitors' devices automatically.
+
+Context loss suspends playback. Recovery rebuilds resources and respects a manual stop. Listen for `starfielderror` on the canvas if recovery fails or takes over ten seconds. If initialization fails after acquiring WebGL, or the context cannot recover, destroy any existing field and create a Canvas 2D instance on a fresh canvas element. The library leaves your DOM intact.
+
 ### Presets and transitions
 
 ```js

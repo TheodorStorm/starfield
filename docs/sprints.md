@@ -17,10 +17,12 @@ A sprint completes one part of a release. Keep version changes separate until th
 | 9 | [2.5](releases/v2.5.0.md) | Resolve presets and overrides, immediate selection, prototype depth groups and seeded clouds. | Verified |
 | 10 | 2.5 | Interrupted transitions, all 42 directed pairs, gallery and reference scenes. | Verified |
 | 11 | 2.5 final | Minimize scene code, texture peaks and allocations during blends. Verify stable memory across all pairs. | Verified |
-| 12 | [Renderer milestone](releases/v3.0.0.md) | Renderer separation, Canvas compatibility, hardware trials and package budget. | Planned |
-| 13 | Conditional | WebGL batching, fallback and resource recovery if the trials support it. | Evidence required |
-| 14 | Renderer milestone | Renderer comparison, snippet round trips and compatibility review. | Planned |
-| 15 | Renderer final | Minimize default imports, prove hardware and memory results and verify disposal. Decide version and readiness. | Planned |
+| 12 | [Renderer milestone](releases/v3.0.0.md) | Renderer separation, Canvas compatibility, hardware trials and package budget. | Verified locally |
+| 13 | Conditional | WebGL batching, fallback and resource recovery if the trials support it. | Verified on M4 Max |
+| 14 | Renderer milestone | Renderer comparison, snippet round trips and compatibility review. | Verified locally |
+| 15 | Renderer final | Minimize default imports, prove hardware and memory results and verify disposal. Decide version and readiness. | Verified locally |
+
+Local checkpoints include v2.3.0 at `472e865`, v2.4.0 at `697f27d`, and v2.5.0 at `e7116c2`. The [renderer results](releases/v3.0.0.md#local-decision--v260-rc0) support a separate opt-in WebGL entry in v2.6.0-rc.0. Stable promotion needs broader hardware tests. No candidate has been published.
 
 Each final sprint follows the [optimization checklist](../ROADMAP.md#final-optimization-sprint), even if the renderer milestone ships as a minor release.
 

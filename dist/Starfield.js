@@ -1,3 +1,4 @@
+import CanvasRenderer from './CanvasRenderer.js';
 import { presets, cloudOptions, backdrop, mix, interpolate, composite, hue, sampleHue } from './scenes.js';
 import { VERSION, REPO_URL } from './version.js';
 
@@ -79,10 +80,16 @@ export default class Starfield {
 
     // Merge options with defaults
     if (!this._isObject(options)) throw new Error('Expected a configuration object');
-    this.ctx = this.canvas.getContext('2d');
+    if (options.renderer !== undefined && !['canvas2d', 'webgl2', 'auto'].includes(options.renderer)) {
+      throw new Error('Unknown renderer');
+    }
+    const request = options.renderer || 'canvas2d';
+    this.ctx = (request === 'canvas2d' ? this.canvas : document.createElement('canvas')).getContext('2d');
     if (!this.ctx) throw new Error('Canvas 2D context unavailable');
     this._overrides = this._patch({}, options);
     this.config = this._resolveScene(this._overrides);
+    this._backend = this._createRenderer(request);
+    if (this._backend.ctx) this.ctx = this._backend.ctx;
 
     // Initialize state
     this.stars = [];
@@ -165,6 +172,17 @@ export default class Starfield {
     if (this.config.autoStart) {
       this.start();
     }
+  }
+
+  /** Renderer currently attached to the canvas. */
+  get renderer() {
+    return this._backend.name;
+  }
+
+  /** The optional WebGL entry point extends this factory. @private */
+  _createRenderer(request) {
+    if (request === 'webgl2') throw new Error('Import the optional WebGL entry point to request webgl2');
+    return new CanvasRenderer(this.canvas);
   }
 
   /** Copy only recognized options. Replace arrays and preserve partial nested overrides. @private */
@@ -326,50 +344,6 @@ export default class Starfield {
   }
 
   /**
-   * Draw background gradient on canvas
-   * @private
-   */
-  _drawBackgroundGradient() {
-    if (this._blend) {
-      const { source, target, amount } = this._blend;
-      composite(this.ctx, source, target, amount, this.centerX * 2, this.centerY * 2);
-      return;
-    }
-    if (this.config.nebula) {
-      if (!this._texture) this._texture = backdrop(this.config, this.centerX * 2, this.centerY * 2);
-      this.ctx.drawImage(this._texture, 0, 0, this.centerX * 2, this.centerY * 2);
-      return;
-    }
-    if (!this.config.background) return;
-
-    // Create and cache gradient object if not already cached
-    if (!this.backgroundGradient) {
-      const { type, colors } = this.config.background;
-
-      if (type === 'radial') {
-        this.backgroundGradient = this.ctx.createRadialGradient(
-          this.centerX,
-          this.centerY,
-          0,
-          this.centerX,
-          this.centerY,
-          2 * Math.max(this.centerX, this.centerY)
-        );
-      }
-      // Future: add support for 'linear' and 'conic' gradients
-
-      // Apply color stops
-      colors.forEach(({ stop, color }) => {
-        this.backgroundGradient.addColorStop(stop, color);
-      });
-    }
-
-    // Draw the cached gradient
-    this.ctx.fillStyle = this.backgroundGradient;
-    this.ctx.fillRect(0, 0, this.centerX * 2, this.centerY * 2);
-  }
-
-  /**
    * Apply the active cap to explicit, cached and device-based counts.
    * @private
    */
@@ -390,10 +364,10 @@ export default class Starfield {
     const { targetFPS, resizeMode } = this.config;
     const base = targetFPS === 60 ? Starfield.STORAGE_KEY : Starfield.STORAGE_KEY + ':' + targetFPS;
     const ratio = this._ratio();
-    if (resizeMode === 'window' && ratio === 1) return base;
-    const pixels = this.canvas.width * this.canvas.height;
+    if (this.renderer === 'canvas2d' && resizeMode === 'window' && ratio === 1) return base;
+    const pixels = this._backend.pixels ?? this.canvas.width * this.canvas.height;
     const bucket = Math.min(7, Math.ceil(Math.log2(1 + pixels / 125000)));
-    return base + ':' + resizeMode + ':' + ratio + ':' + bucket;
+    return base + ':' + this.renderer + ':' + resizeMode + ':' + ratio + ':' + bucket;
   }
 
   /** @private */
@@ -488,8 +462,10 @@ export default class Starfield {
         query.addEventListener('change', this._boundResize);
       }
     }
-    const ratio = this._ratio();
     const hasSize = width > 0 && height > 0;
+    const ratio = hasSize && this._backend.limit
+      ? Math.min(this._ratio(), this._backend.limit / Math.max(width, height))
+      : this._ratio();
     const changed = this._hasSize !== hasSize;
     this._hasSize = hasSize;
     this.exitingTrails.length = 0;
@@ -513,7 +489,7 @@ export default class Starfield {
     this.canvas.height = hasSize ? Math.max(1, Math.round(height * ratio)) : 0;
     this.centerX = width / 2;
     this.centerY = height / 2;
-    if (hasSize) this.ctx.setTransform(this.canvas.width / width, 0, 0, this.canvas.height / height, 0, 0);
+    this._backend.resize(width, height);
     this._updateCamera();
     this._texture = null;
     if (this._blend && hasSize) {
@@ -682,90 +658,16 @@ export default class Starfield {
     return 30 * strength / (10 - 9 * strength);
   }
 
-  /** Draw a soft halo from at most 36 tinted sprites per instance. @private */
-  _drawHalo(hue, x, y, radius, alpha) {
-    if (!this._halos) this._halos = new Map();
-    const tint = Math.round(hue / 10) * 10 % 360;
-    let sprite = this._halos.get(tint);
-    if (!sprite) {
-      sprite = document.createElement('canvas');
-      sprite.width = sprite.height = 48;
-      const ctx = sprite.getContext('2d', { willReadFrequently: true });
-      const gradient = ctx.createRadialGradient(24, 24, 0, 24, 24, 24);
-      const color = `${tint}, ${this.config.starColors.saturation}%, 80%`;
-      gradient.addColorStop(0, `hsla(${color}, 1)`);
-      gradient.addColorStop(0.4, `hsla(${color}, .35)`);
-      gradient.addColorStop(1, `hsla(${color}, 0)`);
-      ctx.fillStyle = gradient;
-      ctx.fillRect(0, 0, 48, 48);
-      this._halos.set(tint, sprite);
-    }
-    const previous = this.ctx.globalAlpha;
-    this.ctx.globalAlpha = previous * alpha;
-    this.ctx.drawImage(sprite, x - radius, y - radius, radius * 2, radius * 2);
-    this.ctx.globalAlpha = previous;
-  }
-
-  /**
-   * Draw a projected star or the remaining segment of an exiting trail.
-   * @private
-   */
-  _drawStar(star, trailDepth, opacity = 1, trailOnly = false) {
-    const { focalLength, starColors } = this.config;
-    const ctx = this.ctx;
-    const offsetX = trailOnly ? star.offsetX : this._offsetX;
-    const offsetY = trailOnly ? star.offsetY : this._offsetY;
-    const p = this._project(star.x, star.y, star.z, offsetX, offsetY);
-    if (!Number.isFinite(p.scale) || p.scale <= 0) return;
-
-    // Limit growth near the camera without limiting outward motion.
-    const size = star.baseSize * Math.min(2, p.scale);
-    const brightness = Math.min(1, p.scale * 0.7) * opacity;
-    const color = `hsla(${star.hue}, ${starColors.saturation}%, ${starColors.lightness}%, ${brightness})`;
-    const depth = Math.min(trailDepth, star.startZ - star.z);
-    if (depth > 0) {
-      const tail = this._project(star.x, star.y, star.z + depth, offsetX, offsetY);
-      const dx = p.x - tail.x;
-      const dy = p.y - tail.y;
-      if (dx * dx + dy * dy > size * size) {
-        const { x, y } = tail;
-        const fade = ctx.createLinearGradient(x, y, p.x, p.y);
-        fade.addColorStop(0, 'transparent');
-        fade.addColorStop(1, color);
-        ctx.strokeStyle = fade;
-        ctx.lineWidth = size * 2;
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(p.x, p.y);
-        ctx.stroke();
-      }
-    }
-
-    if (trailOnly) return;
-    if (this.config.glow) this._drawHalo(star.hue, p.x, p.y, size * 6, brightness * this.config.glow);
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  /**
-   * Render stars to canvas
-   * @private
-   */
+  /** @private */
   _render() {
-    if (!this._hasSize) return;
+    if (!this._hasSize || this._backend.lost) return;
     this._painted = true;
-    // Redraw from geometry so rounding cannot preserve old pixels.
-    this.ctx.clearRect(0, 0, this.centerX * 2, this.centerY * 2);
-    this._drawBackgroundGradient();
-
-    for (const trail of this.exitingTrails) {
-      const remaining = trail.lifetime - trail.age;
-      this._drawStar(trail, remaining * trail.speed, remaining / trail.lifetime, true);
+    try {
+      this._backend.draw(this);
+    } catch (error) {
+      if (!this._backend.fail) throw error;
+      this._backend.fail(error.message);
     }
-    const trailDepth = this.effectiveSpeed * this._trailFrames(this.config.trailEffect);
-    for (const star of this.stars) this._drawStar(star, trailDepth);
   }
 
   /**
@@ -773,7 +675,7 @@ export default class Starfield {
    * @private
    */
   _animate() {
-    if (!this.isRunning || !this._hasSize || document.hidden || this._isStatic()) return;
+    if (!this.isRunning || !this._hasSize || this._backend.lost || document.hidden || this._isStatic()) return;
 
     // Track frame timestamp for FPS measurement and delta time
     const timestamp = performance.now();
@@ -815,6 +717,7 @@ export default class Starfield {
     if (this._blend) this._advanceScene(deltaTime);
     if (deltaTime > 0) this._update(deltaTime);
     this._render();
+    if (this._backend.lost || this._destroyed) return;
     const id = requestAnimationFrame(() => {
       if (this.animationId === id) this._animate();
     });
@@ -984,7 +887,7 @@ export default class Starfield {
       this._pointerX = this._pointerY = 0;
     }
     this._updateCamera();
-    const visible = this.isRunning && this._hasSize && !document.hidden;
+    const visible = this.isRunning && this._hasSize && !this._backend.lost && !document.hidden;
     if (visible && !this._isStatic()) {
       if (this.animationId === null) this._animate();
       return;
@@ -1074,6 +977,7 @@ export default class Starfield {
     if (!this._isObject(newConfig)) throw new Error('Expected a configuration object');
 
     const patch = { ...newConfig };
+    if (patch.renderer !== undefined) throw new Error('renderer is construction-only');
     this._applyScene(this._patch(this._overrides, patch), patch);
   }
 
@@ -1239,7 +1143,7 @@ export default class Starfield {
     this._densityQuery?.removeEventListener('change', this._boundResize);
     this._parent = null;
     [this.canvas.style.width, this.canvas.style.height, this.canvas.style.display, this.canvas.style.contain] = this._originalSize;
-    this.ctx.clearRect(0, 0, this.centerX * 2, this.centerY * 2);
+    this._backend.destroy();
     this.stars = [];
     this.exitingTrails.length = 0;
   }

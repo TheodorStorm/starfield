@@ -1,0 +1,66 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Renderer comparison</title>
+<style>body { margin: 0; background: #070712; color: white; } pre { position: fixed; top: 0; }</style>
+<pre id="result">Preparing…</pre>
+<script type="module">
+  import Starfield from '../src/webgl.js';
+
+  // Fix the random stream and simulation step to compare identical populations.
+  const query = new URLSearchParams(location.search);
+  const output = document.querySelector('#result');
+  const count = Number(query.get('count') || 5000);
+  const ratio = Number(query.get('ratio') || 1);
+  const backend = query.get('backend') || 'canvas';
+  const width = innerWidth;
+  const height = innerHeight;
+
+  async function measure() {
+    if (![5000, 10000].includes(count) || ![1, 2].includes(ratio)) throw new Error('Invalid workload');
+    const random = Math.random;
+    let seed = 127;
+    Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const canvas = document.body.appendChild(document.createElement('canvas'));
+    const preset = query.get('preset') || 'hyperspace';
+    const field = new Starfield(canvas, {
+      starCount: count, autoStart: false, renderer: backend === 'webgl' ? 'webgl2' : 'canvas2d',
+      reducedMotion: 'never', pixelRatio: ratio, preset,
+    });
+    try {
+      const gl = field._backend.gl;
+      const debug = gl?.getExtension('WEBGL_debug_renderer_info');
+      const device = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : undefined;
+      let peak = 0;
+      const intervals = [];
+      const submissions = [];
+      let previous;
+      for (let frame = 0; frame < 150; frame++) {
+        const now = await new Promise(requestAnimationFrame);
+        if (document.hidden || innerWidth !== width || innerHeight !== height) throw new Error('Interrupted');
+        const start = performance.now();
+        field._activeTime += 1000 / 60;
+        field._update(1000 / 60);
+        field._render();
+        peak = Math.max(peak, field.exitingTrails.length);
+        if (frame >= 30) {
+          submissions.push(performance.now() - start);
+          intervals.push(now - previous);
+        }
+        previous = now;
+      }
+      function stats(values) {
+        values.sort((a, b) => a - b);
+        return [0.5, 0.95].map(k => Number(values[Math.ceil(k * values.length) - 1].toFixed(2)));
+      }
+      if (gl && (gl.isContextLost() || gl.getError())) throw new Error('Invalid WebGL run');
+      return { backend, count, ratio, width, height, device, preset, peak,
+        buffer: field._backend.data?.byteLength || 0,
+        interval: stats(intervals), submission: stats(submissions) };
+    } finally {
+      Math.random = random;
+      field.destroy();
+    }
+  }
+  window.benchmark = measure();
+  window.benchmark.then(data => output.textContent = JSON.stringify(data), err => output.textContent = err.message);
+</script>

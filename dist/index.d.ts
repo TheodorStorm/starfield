@@ -194,6 +194,9 @@ export default class Starfield {
    */
   readonly canvas: HTMLCanvasElement;
 
+  /** The active renderer, selected at construction. */
+  readonly renderer: 'canvas2d' | 'webgl2';
+
   /**
    * Current configuration
    */
