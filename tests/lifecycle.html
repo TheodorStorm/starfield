@@ -319,6 +319,13 @@
     run(60, 0.85);
     check(field.getStarCount() === 840 && field.config.starCount === 'auto' && writes === before,
       '60 Hz did not probe spare capacity');
+    field.warp();
+    field.exitingTrails.push({ lifetime: 30, age: 0 });
+    field.cancelWarp();
+    run(30, 0.4);
+    check(field.getStarCount() === 840 && writes === before, 'warp tails contaminated trial');
+    field.exitingTrails.length = 0;
+    run(60, 0.15);
     hide(true);
     tick(30000);
     hide(false);
@@ -434,6 +441,9 @@
     });
     watch(document, 'visibilitychange');
     watch(window, 'resize');
+    watch(window, 'pointermove');
+    watch(window, 'blur');
+    watch(document, 'pointerleave');
     watch(preference, 'change');
     for (const Starfield of [Source, Built]) {
       cache.clear();
@@ -451,6 +461,45 @@
         Object.assign(field.stars[0], { x: 1, y: 1, z: 1000 });
         for (let i = 0; i < hz; i++) tick(1000 / hz);
         check(Math.abs(field.stars[0].z - 964) <= 36 / hz, 'frame-rate dependent motion');
+        field.destroy();
+      }
+      for (const hz of [30, 60, 144]) {
+        const field = new Starfield(document.createElement('canvas'), {
+          starCount: 1, speed: 0.1, trailEffect: 0, pointerParallax: 0.3, reducedMotion: 'never',
+        });
+        Object.assign(field.stars[0], { x: 1, y: 1, z: 1800 });
+        const before = writes;
+        field.warp({ duration: 1000, intensity: 8 });
+        for (let i = 0; i < hz; i++) tick(1000 / hz);
+        check(Math.abs(field.stars[0].z - 1763.55) < 1e-6, 'warp distance at ' + hz);
+        check(field.effectiveSpeed === 0.1 && writes === before, 'warp altered calibration');
+        field.warp();
+        tick(400);
+        const speed = field.effectiveSpeed;
+        check(speed > 0.1, 'warp did not start');
+        for (const intensity of [4, 12, 6]) field.warp({ intensity });
+        check(field.effectiveSpeed === speed && frames.size === 1, 'warp retrigger');
+        for (const options of [null, { duration: 99 }, { intensity: 13 }, { duration: NaN }]) {
+          let rejected = false;
+          try { field.warp(options); } catch { rejected = true; }
+          check(rejected && field.effectiveSpeed === speed, 'invalid warp');
+        }
+        field.stop();
+        field.warp();
+        tick(5000);
+        field.start();
+        hide(true);
+        tick(5000);
+        hide(false);
+        check(field.effectiveSpeed === speed, 'paused warp advanced');
+        field.updateConfig({ speed: 1 });
+        field.cancelWarp();
+        check(field.effectiveSpeed === 1, 'latest speed lost');
+        field.warp();
+        tick(500);
+        field.updateConfig({ reducedMotion: 'always' });
+        field.warp();
+        check(!field._jump && !frames.size && field.effectiveSpeed === 1, 'static warp');
         field.destroy();
       }
       check(!listeners.size && !frames.size, 'unreleased resources');

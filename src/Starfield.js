@@ -20,10 +20,13 @@ export default class Starfield {
   static defaults = {
     starCount: 'auto', // number or 'auto' for device detection
     targetFPS: 60,
+    resizeMode: 'window',
+    pixelRatio: 1,
     maxStarCount: 10000, // maximum active stars
     speed: 0.6,
     glow: 0,
     cameraDrift: 0,
+    pointerParallax: 0,
     focalLength: 300,
     starColors: {
       hue: [180, 260], // hue range [min, max]
@@ -94,6 +97,20 @@ export default class Starfield {
     this._halos = null;
     this._offsetX = 0;
     this._offsetY = 0;
+    this._jump = null;
+    this._multiplier = 1;
+    this._pointerX = this._pointerY = 0;
+    this._aimX = this._aimY = 0;
+    this._onPointer = event => {
+      if (!this.isRunning || this._isStatic() || document.hidden) return;
+      const { left, top, width, height } = this.canvas.getBoundingClientRect();
+      const x = (event.clientX - left) / width;
+      const y = (event.clientY - top) / height;
+      if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return this._recenter();
+      this._aimX = x * 2 - 1;
+      this._aimY = y * 2 - 1;
+    };
+    this._recenter = () => { this._aimX = this._aimY = 0; };
     this._motionQuery = null;
     this._onPlaybackChange = () => this._syncPlayback();
     this.backgroundGradient = null; // Cached gradient object
@@ -125,6 +142,10 @@ export default class Starfield {
       continuousOptimizationDuration,
     };
 
+    // Set up canvas and resize handler
+    this._originalSize = [this.canvas.style.width, this.canvas.style.height, this.canvas.style.display, this.canvas.style.contain];
+    this._boundResize = () => this.resize();
+    this.resize();
     // Determine star count
     this.starCount = this._resolveStarCount(this.config.starCount);
 
@@ -133,12 +154,10 @@ export default class Starfield {
       this.stars.push(this._createStar());
     }
 
-    // Set up canvas and resize handler
-    this.resize();
-    this._boundResize = () => this.resize();
     window.addEventListener('resize', this._boundResize);
     document.addEventListener('visibilitychange', this._onPlaybackChange);
     this._watchMotion();
+    this._watchPointer();
 
     if (!Starfield._versionLogged) {
       console.log(`Starfield v${VERSION} - ${REPO_URL}`);
@@ -198,8 +217,10 @@ export default class Starfield {
       }
     };
 
-    for (const key of ['glow', 'cameraDrift']) validate(config[key], 0, 1, key);
+    for (const key of ['glow', 'cameraDrift', 'pointerParallax']) validate(config[key], 0, 1, key);
     validate(config.targetFPS, 15, 240, 'targetFPS');
+    if (!['window', 'container'].includes(config.resizeMode)) throw new Error('Invalid resizeMode');
+    if (config.pixelRatio !== 'device') validate(config.pixelRatio, 0.5, 3, 'pixelRatio');
 
     if (config.speed !== undefined) {
       validate(config.speed, 0.01, 10, 'speed');
@@ -318,7 +339,7 @@ export default class Starfield {
           0,
           this.centerX,
           this.centerY,
-          Math.max(this.canvas.width, this.canvas.height)
+          2 * Math.max(this.centerX, this.centerY)
         );
       }
       // Future: add support for 'linear' and 'conic' gradients
@@ -331,7 +352,7 @@ export default class Starfield {
 
     // Draw the cached gradient
     this.ctx.fillStyle = this.backgroundGradient;
-    this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    this.ctx.fillRect(0, 0, this.centerX * 2, this.centerY * 2);
   }
 
   /**
@@ -352,8 +373,13 @@ export default class Starfield {
 
   /** @private */
   _storageKey() {
-    return this.config.targetFPS === 60 ? Starfield.STORAGE_KEY :
-      Starfield.STORAGE_KEY + ':' + this.config.targetFPS;
+    const { targetFPS, resizeMode } = this.config;
+    const base = targetFPS === 60 ? Starfield.STORAGE_KEY : Starfield.STORAGE_KEY + ':' + targetFPS;
+    const ratio = this._ratio();
+    if (resizeMode === 'window' && ratio === 1) return base;
+    const pixels = this.canvas.width * this.canvas.height;
+    const bucket = Math.min(7, Math.ceil(Math.log2(1 + pixels / 125000)));
+    return base + ':' + resizeMode + ':' + ratio + ':' + bucket;
   }
 
   /** @private */
@@ -376,7 +402,7 @@ export default class Starfield {
       let cached = localStorage.getItem(this._storageKey());
 
       // Fall back to legacy key for migration
-      if (!cached && this.config.targetFPS === 60) {
+      if (!cached && this._storageKey() === Starfield.STORAGE_KEY) {
         cached = localStorage.getItem(Starfield.LEGACY_STORAGE_KEY);
         if (cached) {
           // Migrate to new key
@@ -405,22 +431,79 @@ export default class Starfield {
       : this.config.deviceDetection.desktop;
   }
 
-  /**
-   * Resize canvas to match window size
-   */
+  /** @private */
+  _ratio() {
+    return this.config.pixelRatio === 'device' ? Math.min(2, window.devicePixelRatio || 1) : this.config.pixelRatio;
+  }
+
+  /** Match the selected CSS viewport. Keep simulation coordinates in CSS pixels. */
   resize() {
+    if (this._destroyed) return;
+    const embedded = this.config.resizeMode === 'container';
+    const parent = embedded ? this.canvas.parentElement : null;
+    if (this._parent !== parent) {
+      this._observer?.disconnect();
+      this._parent = parent;
+      if (parent && typeof ResizeObserver === 'function') {
+        this._observer = new ResizeObserver(([entry]) => {
+          if (this._parent !== parent) return;
+          const { width, height } = entry.contentRect;
+          if (width !== this.centerX * 2 || height !== this.centerY * 2) this.resize();
+        });
+        this._observer.observe(parent);
+      }
+    }
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    if (embedded) {
+      width = height = 0;
+      if (parent?.isConnected) {
+        const css = getComputedStyle(parent);
+        width = Math.max(0, parent.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight));
+        height = Math.max(0, parent.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom));
+      }
+    }
+    if (this._densityQuery) {
+      this._densityQuery.removeEventListener('change', this._boundResize);
+      this._densityQuery = null;
+    }
+    if (this.config.pixelRatio === 'device' && window.matchMedia) {
+      const query = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      if (query.addEventListener) {
+        this._densityQuery = query;
+        query.addEventListener('change', this._boundResize);
+      }
+    }
+    const ratio = this._ratio();
+    const hasSize = width > 0 && height > 0;
+    const changed = this._hasSize !== hasSize;
+    this._hasSize = hasSize;
     this.exitingTrails.length = 0;
     this._previousPose = null;
     this._restartSearch();
-    this.canvas.width = window.innerWidth;
-    this.canvas.height = window.innerHeight;
-    this.centerX = this.canvas.width / 2;
-    this.centerY = this.canvas.height / 2;
+    const style = this.canvas.style;
+    if (embedded) {
+      // Ignore intrinsic bitmap dimensions in auto-sized parents.
+      style.display = 'block';
+      style.contain = 'size';
+      style.width = style.height = '100%';
+    } else if (ratio !== 1) {
+      style.display = this._originalSize[2];
+      style.contain = this._originalSize[3];
+      this.canvas.style.width = width + 'px';
+      this.canvas.style.height = height + 'px';
+    } else {
+      [this.canvas.style.width, this.canvas.style.height, this.canvas.style.display, this.canvas.style.contain] = this._originalSize;
+    }
+    this.canvas.width = hasSize ? Math.max(1, Math.round(width * ratio)) : 0;
+    this.canvas.height = hasSize ? Math.max(1, Math.round(height * ratio)) : 0;
+    this.centerX = width / 2;
+    this.centerY = height / 2;
+    if (hasSize) this.ctx.setTransform(this.canvas.width / width, 0, 0, this.canvas.height / height, 0, 0);
     this._updateCamera();
-    // Invalidate cached gradient since canvas size changed
-    // Next _drawBackgroundGradient() call will recreate with new dimensions
     this.backgroundGradient = null;
-    if (this.isRunning && !document.hidden && this._isStatic()) this._render();
+    if (this.isRunning && (changed || this._isStatic())) this._syncPlayback();
+    else if (!this.isRunning && this._painted && hasSize && !document.hidden) this._render();
   }
 
   /**
@@ -475,10 +558,34 @@ export default class Starfield {
   }
 
   /** @private */
-  _updateCamera() {
+  _watchPointer() {
+    const enabled = this.config.pointerParallax && !this._destroyed;
+    const method = enabled ? 'addEventListener' : 'removeEventListener';
+    window[method]('pointermove', this._onPointer, { passive: true });
+    window[method]('blur', this._recenter);
+    document[method]('pointerleave', this._recenter);
+    if (!enabled) {
+      this._recenter();
+      this._pointerX = this._pointerY = 0;
+    }
+  }
+
+  /** @private */
+  _updateCamera(deltaTime = 0) {
     const radius = this._isStatic() ? 0 : this.config.cameraDrift * Math.min(this.centerX, this.centerY) * 0.1;
     this._offsetX = radius ? Math.sin(this._activeTime * 0.00029) * radius * 0.8 : 0;
     this._offsetY = radius ? Math.sin(this._activeTime * 0.00043) * radius * 0.6 : 0;
+    if (this.config.pointerParallax && !this._isStatic()) {
+      const weight = 1 - Math.exp(-deltaTime / 160);
+      this._pointerX += (this._aimX - this._pointerX) * weight;
+      this._pointerY += (this._aimY - this._pointerY) * weight;
+      const bound = Math.min(this.centerX, this.centerY) * 0.2;
+      const x = this._offsetX + bound * this.config.pointerParallax * this._pointerX;
+      const y = this._offsetY + bound * this.config.pointerParallax * this._pointerY;
+      const scale = bound / Math.max(bound, Math.hypot(x, y), 1);
+      this._offsetX = x * scale;
+      this._offsetY = y * scale;
+    }
   }
 
   /**
@@ -491,8 +598,9 @@ export default class Starfield {
     const oldY = this._previousPose?.y ?? this._offsetY;
     const oldGlow = this._previousPose?.glow ?? this.config.glow;
     this._previousPose = null;
-    this._updateCamera();
-    const { speed, focalLength, trailEffect } = this.config;
+    this._updateCamera(deltaTime);
+    const { focalLength, trailEffect } = this.config;
+    const speed = this.config.speed * this._advanceWarp(deltaTime);
     const steps = deltaTime * 60 / 1000;
     const distance = speed * steps;
     const lifetime = this._trailFrames(trailEffect);
@@ -620,15 +728,17 @@ export default class Starfield {
    * @private
    */
   _render() {
+    if (!this._hasSize) return;
+    this._painted = true;
     // Redraw from geometry so rounding cannot preserve old pixels.
-    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.ctx.clearRect(0, 0, this.centerX * 2, this.centerY * 2);
     this._drawBackgroundGradient();
 
     for (const trail of this.exitingTrails) {
       const remaining = trail.lifetime - trail.age;
       this._drawStar(trail, remaining * trail.speed, remaining / trail.lifetime, true);
     }
-    const trailDepth = this.config.speed * this._trailFrames(this.config.trailEffect);
+    const trailDepth = this.effectiveSpeed * this._trailFrames(this.config.trailEffect);
     for (const star of this.stars) this._drawStar(star, trailDepth);
   }
 
@@ -637,7 +747,7 @@ export default class Starfield {
    * @private
    */
   _animate() {
-    if (!this.isRunning || document.hidden || this._isStatic()) return;
+    if (!this.isRunning || !this._hasSize || document.hidden || this._isStatic()) return;
 
     // Track frame timestamp for FPS measurement and delta time
     const timestamp = performance.now();
@@ -666,7 +776,14 @@ export default class Starfield {
     }
 
     // Run optimization (both initial calibration and continuous optimization)
-    this._runOptimization(now);
+    if (!this._jump) {
+      if (this._settleUntil) {
+        if (now >= this._settleUntil) {
+          this._settleUntil = 0;
+          this._resetSamples();
+        }
+      } else this._runOptimization(now);
+    }
 
     // Even a zero-distance update would recycle stars outside the viewport.
     if (deltaTime > 0) this._update(deltaTime);
@@ -833,8 +950,13 @@ export default class Starfield {
    * @private
    */
   _syncPlayback() {
+    if (this._isStatic()) {
+      this.cancelWarp();
+      this._recenter();
+      this._pointerX = this._pointerY = 0;
+    }
     this._updateCamera();
-    const visible = this.isRunning && !document.hidden;
+    const visible = this.isRunning && this._hasSize && !document.hidden;
     if (visible && !this._isStatic()) {
       if (this.animationId === null) this._animate();
       return;
@@ -844,6 +966,57 @@ export default class Starfield {
     this.lastFrameTime = null;
     this._resetSamples();
     if (visible) this._render();
+  }
+
+  /** Current travel speed, including any active warp. */
+  get effectiveSpeed() {
+    return this.config.speed * this._multiplier;
+  }
+
+  /** Start or smoothly retarget a timed warp while playing. */
+  warp(options = {}) {
+    if (!this._isObject(options)) throw new Error('Expected warp options');
+    const { duration = 3000, intensity = 8 } = options;
+    if (!Number.isFinite(duration) || duration < 100 || duration > 15000 ||
+        !Number.isFinite(intensity) || intensity < 1 || intensity > 12) {
+      throw new Error('Expected duration 100–15000 ms and intensity 1–12');
+    }
+    if (!this.isRunning || this._destroyed || this._isStatic()) return;
+    this._jump = { duration, intensity, start: this._multiplier, elapsed: 0 };
+  }
+
+  /** Restore the latest base speed and start a fresh measurement window. */
+  cancelWarp() {
+    if (!this._jump) return;
+    this._jump = null;
+    this._multiplier = 1;
+    // Detached streaks still cost draw time after cancellation.
+    let remaining = 0;
+    for (const trail of this.exitingTrails) remaining = Math.max(remaining, trail.lifetime - trail.age);
+    this._settleUntil = remaining ? this._activeTime + remaining * 1000 / 60 : 0;
+    this._resetSamples();
+  }
+
+  /** Integrate the smoothstep ramps exactly, even across a phase boundary. @private */
+  _advanceWarp(deltaTime) {
+    if (!this._jump || !deltaTime) return this._multiplier;
+    const { start, intensity, duration, elapsed } = this._jump;
+    const integral = t => {
+      const head = Math.min(1, t / 0.25);
+      const tail = Math.max(0, Math.min(1, (t - 0.7) / 0.3));
+      const area = x => x ** 3 * (1 - 0.5 * x);
+      return intensity * Math.min(t, 1) + Math.max(0, t - 1)
+        + (start - intensity) * 0.25 * (head - area(head))
+        + (1 - intensity) * 0.3 * area(tail);
+    };
+    this._jump.elapsed += deltaTime;
+    const t = this._jump.elapsed / duration;
+    const ease = x => x * x * (3 - 2 * x);
+    if (t >= 1 - 1e-10) this.cancelWarp();
+    else if (t < 0.25) this._multiplier = start + (intensity - start) * ease(t / 0.25);
+    else if (t <= 0.7) this._multiplier = intensity;
+    else this._multiplier = intensity + (1 - intensity) * ease((t - 0.7) / 0.3);
+    return (integral(t) - integral(elapsed / duration)) * duration / deltaTime;
   }
 
   /**
@@ -880,14 +1053,17 @@ export default class Starfield {
       : this.config;
     const candidate = this._mergeDeep(base, newConfig);
     this._validateConfig(candidate, newConfig.background?.colors !== undefined || this.config.background === false);
+    const sizeChanged = candidate.resizeMode !== this.config.resizeMode || candidate.pixelRatio !== this.config.pixelRatio;
     const motionChanged = candidate.reducedMotion !== this.config.reducedMotion;
-    if (candidate.cameraDrift !== this.config.cameraDrift || !!candidate.glow !== !!this.config.glow) {
+    if (candidate.cameraDrift !== this.config.cameraDrift ||
+        candidate.pointerParallax !== this.config.pointerParallax || !!candidate.glow !== !!this.config.glow) {
       if (!this._previousPose) {
         this._previousPose = { x: this._offsetX, y: this._offsetY, glow: this.config.glow };
       }
     }
     this.config = candidate;
-    if (newConfig.cameraDrift !== undefined) this._updateCamera();
+    if (newConfig.pointerParallax !== undefined) this._watchPointer();
+    if (newConfig.cameraDrift !== undefined || newConfig.pointerParallax !== undefined) this._updateCamera();
     this._restartSearch();
     if (!candidate.glow || newConfig.starColors) this._halos = null;
 
@@ -927,7 +1103,8 @@ export default class Starfield {
       this.backgroundGradient = null;
     }
     if (motionChanged) this._watchMotion();
-    if (motionChanged || this._isStatic()) this._syncPlayback();
+    if (sizeChanged) this.resize();
+    if (motionChanged || (!sizeChanged && this._isStatic())) this._syncPlayback();
   }
 
   /**
@@ -936,12 +1113,18 @@ export default class Starfield {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    this.cancelWarp();
+    this._watchPointer();
     this._halos = null;
     this.stop();
     document.removeEventListener('visibilitychange', this._onPlaybackChange);
     this._watchMotion();
     window.removeEventListener('resize', this._boundResize);
-    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this._observer?.disconnect();
+    this._densityQuery?.removeEventListener('change', this._boundResize);
+    this._parent = null;
+    [this.canvas.style.width, this.canvas.style.height, this.canvas.style.display, this.canvas.style.contain] = this._originalSize;
+    this.ctx.clearRect(0, 0, this.centerX * 2, this.centerY * 2);
     this.stars = [];
     this.exitingTrails.length = 0;
   }

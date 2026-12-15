@@ -1,0 +1,102 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Starfield sizing checks</title>
+<pre id="result">Checking sizing…</pre>
+<script type="module">
+  import Source from '../src/index.js';
+  import Built from '../dist/index.js';
+  const result = document.querySelector('#result');
+  const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  let checks = 0;
+  function check(condition, message) {
+    if (!condition) throw new Error(message);
+    checks++;
+  }
+  async function test(Field) {
+    const parent = document.createElement('div');
+    parent.style.cssText = 'width:200px;height:120px;padding:8px;border:2px solid';
+    const canvas = parent.appendChild(document.createElement('canvas'));
+    canvas.style.display = 'block';
+    document.body.appendChild(parent);
+    const field = new Field(canvas, { resizeMode: 'container', pixelRatio: 2, reducedMotion: 'always' });
+    try {
+      check(canvas.width === 400 && canvas.height === 240 && canvas.clientWidth === 200, 'content box');
+      check(field._project(0, 0, 100).x === 100, 'projection changed');
+      const small = field._storageKey();
+      parent.style.width = '900px';
+      await paint();
+      check(small !== field._storageKey(), 'container cache collision');
+      parent.style.width = '240px';
+      await paint();
+      check(canvas.width === 480 && field.ctx.getImageData(479, 239, 1, 1).data[3] === 255, 'resize');
+      field.updateConfig({ pixelRatio: 0.5 });
+      check(canvas.width === 120 && canvas.clientWidth === 240, 'subpixel scaling');
+      field.updateConfig({ reducedMotion: 'never', pixelRatio: 'device' });
+      check(canvas.width === Math.round(240 * Math.min(devicePixelRatio, 2)), 'device ratio');
+      const original = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+      try {
+        const old = field._densityQuery;
+        Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1.5 });
+        old.dispatchEvent(new Event('change'));
+        check(canvas.width === 360 && old !== field._densityQuery, 'density-only resize');
+      } finally {
+        if (original) Object.defineProperty(window, 'devicePixelRatio', original);
+        else delete window.devicePixelRatio;
+        field.resize();
+      }
+      field.updateConfig({ pointerParallax: 1 });
+      const rect = canvas.getBoundingClientRect();
+      const move = x => window.dispatchEvent(new PointerEvent('pointermove', {
+        clientX: x, clientY: rect.top + rect.height / 2,
+      }));
+      move(rect.right - 1);
+      field._updateCamera(500);
+      check(field._offsetX > 10 && field._offsetX <= 12, 'pointer bounds');
+      move(rect.right + 5);
+      field._updateCamera(1000);
+      check(field._offsetX < 0.1, 'recenter');
+      field.updateConfig({ pointerParallax: 0 });
+      move(rect.right - 1);
+      check(!field._aimX && !field._offsetX, 'pointer cleanup');
+      field.stop();
+      parent.style.width = '200px';
+      await paint();
+      check(!field.isRunning && field.ctx.getImageData(0, 0, 1, 1).data[3] === 255, 'paused resize');
+      field.start();
+      parent.style.display = 'none';
+      await paint();
+      check(canvas.width === 0 && field.animationId === null && field.isRunning, 'hidden parent');
+      parent.style.display = '';
+      await paint();
+      check(canvas.width > 0 && field.animationId !== null, 'visible parent');
+      parent.remove();
+      field.resize();
+      check(!canvas.width && field.animationId === null, 'detached');
+      document.body.appendChild(parent);
+      field.resize();
+      field.updateConfig({ resizeMode: 'window', pixelRatio: 1 });
+      check(!field._densityQuery, 'density listener retained');
+      check(canvas.width === innerWidth && canvas.style.width === '', 'window restoration');
+      for (const patch of [{ pixelRatio: 0 }, { pixelRatio: 4 }, { resizeMode: 'other' }]) {
+        let rejected = false;
+        try { field.updateConfig(patch); } catch { rejected = true; }
+        check(rejected && canvas.width === innerWidth, 'invalid sizing');
+      }
+      parent.style.height = 'auto';
+      field.updateConfig({ resizeMode: 'container' });
+      await paint();
+      const height = parent.clientHeight;
+      await paint();
+      check(height === parent.clientHeight, 'auto height loop');
+    } finally {
+      field.destroy();
+      parent.remove();
+    }
+    await paint();
+    check(!field.animationId && canvas.style.width === '' && !field._parent, 'cleanup');
+  }
+  try {
+    for (const Field of [Source, Built]) await test(Field);
+    result.textContent = 'Passed ' + checks + ' sizing checks.';
+  } catch (error) { result.textContent = error.stack; throw error; }
+</script>

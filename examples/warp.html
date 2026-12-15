@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parallel journeys · Starfield</title>
+<style>
+  body { margin: 0; background: #070a19; color: white; font: 1rem system-ui; }
+  section { position: relative; isolation: isolate; display: grid; place-content: center;
+    justify-items: center; min-height: 75vh; overflow: hidden; }
+  canvas { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+  h2 { font-size: clamp(2rem, 6vw, 5rem); font-weight: 400; margin: 0 0 1rem; }
+  button { font: inherit; background: #e6f4ff; color: #14142a; border: 0;
+    border-radius: 2rem; padding: .8rem 2rem; cursor: pointer; }
+</style>
+<section><canvas aria-hidden="true"></canvas><h2>Polar passage</h2><button>Warp north</button></section>
+<section><canvas aria-hidden="true"></canvas><h2>Solar passage</h2><button>Warp south</button></section>
+<script type="module">
+  import Starfield from '../dist/index.js';
+
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  for (const [index, section] of document.querySelectorAll('section').entries()) {
+    const field = new Starfield(section.querySelector('canvas'), {
+      resizeMode: 'container', pixelRatio: 'device', pointerParallax: 0.6,
+      starCount: 600, speed: 2, trailEffect: 0.95, glow: 0.6,
+      starColors: { hue: index ? [15, 55] : [175, 225] },
+    });
+    const button = section.querySelector('button');
+    const sync = () => { button.disabled = motion.matches; };
+    motion.addEventListener('change', sync);
+    sync();
+    button.onclick = () => field.warp();
+  }
+</script>
+</html>

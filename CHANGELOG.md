@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - Unreleased
+
+### Added
+- Fit embedded canvases with `resizeMode` and tune backing resolution with `pixelRatio`.
+- Steer using `pointerParallax`, trigger and cancel timed jumps, and read `effectiveSpeed`.
+- Try the Warp and Setup controls or the two independent fields in `examples/warp.html`.
+
 ## [2.3.0] - Unreleased
 
 ### Added

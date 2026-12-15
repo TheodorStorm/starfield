@@ -11,9 +11,9 @@ A sprint completes one part of a release. Keep version changes separate until th
 | 3 | 2.3 | Full controls, seven preview recipes, code export, atmospheric example, package and browser verification. | Verified |
 | 4 | 2.3 | Automatic density growth at a configurable FPS target, rollback, cooldown and controls. | Verified |
 | 5 | 2.3 final | Full codebase audit, simplification and performance verification, including unchanged code. | [Audited](releases/v2.3.0-audit.md) |
-| 6 | [2.4](releases/v2.4.0.md) | Embedded sizing, pixel density, optimizer isolation, updated controls and export. | Planned |
-| 7 | 2.4 | Warp, interruption, pointer steering, external keyboard trigger and input cleanup. Scroll, tilt and audio stay in examples. | Planned |
-| 8 | 2.4 final | Profile warp and input, remove redundant frame work and verify observer and listener teardown. | Planned |
+| 6 | [2.4](releases/v2.4.0.md) | Embedded sizing, pixel density, optimizer isolation, updated controls and export. | Verified |
+| 7 | 2.4 | Warp, interruption, pointer steering, external keyboard trigger and input cleanup. Scroll, tilt and audio stay in examples. | Verified |
+| 8 | 2.4 final | Profile warp and input, remove redundant frame work and verify observer and listener teardown. | Verified |
 | 9 | [2.5](releases/v2.5.0.md) | Resolve presets and overrides, immediate selection, prototype depth groups and seeded clouds. | Planned |
 | 10 | 2.5 | Interrupted transitions, all 42 directed pairs, gallery and reference scenes. | Planned |
 | 11 | 2.5 final | Minimize scene code, texture peaks and allocations during blends. Verify stable memory across all pairs. | Planned |

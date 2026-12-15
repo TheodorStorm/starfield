@@ -92,6 +92,12 @@ export interface DeviceDetection {
  * Starfield configuration options
  */
 export interface StarfieldOptions {
+  /** Depth-dependent pointer steering, 0 to 1. Defaults to 0. */
+  pointerParallax?: number;
+  /** Follow the window or the parent content box. Defaults to window. */
+  resizeMode?: 'window' | 'container';
+  /** Backing pixels per CSS pixel, 0.5–3 or device density capped at 2. */
+  pixelRatio?: number | 'device';
   /** Target for adaptive density, 15–240 FPS. Defaults to 60. */
   targetFPS?: number;
   /** Halo strength from 0 to 1. Defaults to 0. */
@@ -202,7 +208,7 @@ export default class Starfield {
   constructor(canvas: HTMLCanvasElement | string, options?: StarfieldOptions);
 
   /**
-   * Resize canvas to match window size
+   * Resize to the window or the current parent content box.
    * Called automatically on window resize
    */
   resize(): void;
@@ -212,6 +218,11 @@ export default class Starfield {
    * Safe to call multiple times (won't create duplicate animations)
    */
   start(): void;
+
+  /** Timed jump during playback. Duration is in milliseconds. */
+  warp(options?: { duration?: number; intensity?: number }): void;
+  cancelWarp(): void;
+  readonly effectiveSpeed: number;
 
   /**
    * Stop the animation

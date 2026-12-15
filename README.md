@@ -178,7 +178,7 @@ const starfield = new Starfield('#myCanvas', {
   debug: false, // boolean (default: false)
 
   // Maximum active stars at startup and during playback (100–50,000)
-  maxStarCount: 10000, // number (default: 10000)
+  maxStarCount: 10000, // 100–50,000 (default 10,000)
 });
 ```
 
@@ -218,6 +218,25 @@ Stop the animation. Safe to call multiple times.
 ```javascript
 starfield.stop();
 ```
+
+### Steering, warp and embedded canvases
+
+Try the [two-canvas example](./examples/warp.html). Each button controls one field. Use Tab and Enter to trigger a jump.
+
+```js
+const stars = new Starfield('#stars', {
+  resizeMode: 'container',
+  pixelRatio: 'device',
+  pointerParallax: 0.5,
+});
+
+document.querySelector('#jump').onclick = () => stars.warp({ duration: 3000, intensity: 8 });
+```
+
+- Give the parent an independent width and height in container mode. The canvas follows its content box using ResizeObserver. Call `resize()` after moving it to a new parent. The default mode is `'window'`.
+- `pixelRatio` defaults to 1. Choose 0.5–3 or `'device'` (capped at 2). A ratio of 2 draws four times as many pixels.
+- `pointerParallax` ranges from 0 (off) to 1. A passive window listener tracks the pointer inside the canvas even with `pointer-events: none`. Leaving recenters the camera.
+- `warp()` defaults to 3,000 ms and 8× speed. Choose 100–15,000 ms and 1–12×. Retriggering starts from the current multiplier. Read `effectiveSpeed` during the jump or call `cancelWarp()` to restore the latest base speed. Pause and hidden tabs freeze progress. Stopped fields ignore new jumps. Reduced motion cancels jumps and suppresses steering.
 
 ### `resize()`
 Manually resize the canvas. Called automatically on window resize.
@@ -432,6 +451,8 @@ Tested on:
 
 Set `targetFPS` from 15 to 240. The default is 60. This is a density target, not a frame limiter. The browser and display determine the attainable frame rate.
 
+The default cap of 10,000 keeps the rendering workload bounded even on fast devices. If Auto reaches that count and still meets your FPS target, raise **Stars → Population cap** in the demo or call `starfield.updateConfig({ maxStarCount: 50000 })`. Auto can then test higher counts up to the package limit of 50,000. Higher counts can leave less time for other work on the page.
+
 **Automatic density** (`starCount: 'auto'`, the default) starts at a cached or device count. At 97% of target or better it tries doubling the count in steps of at most 4,000 new stars, up to `maxStarCount`. A trial below 95% rolls back. The next attempts split the gap between the last good and failed counts. Once within 5%, growth pauses for 30 active seconds. A typical measurement takes 750 ms and at least ten frames. A severe slowdown can stop a growth trial after 250 ms and ten frames.
 
 If FPS falls below 95% of target, auto mode can try fewer stars. If that fails to improve FPS, it restores the prior count and waits. This protects density when a display cannot reach the requested rate. A stable 60 Hz display can still gain stars at the default target.
@@ -479,7 +500,7 @@ The browser demo loads the renderer directly from source. Package consumers load
 
 ### Global Side Effects
 
-- Each instance resizes its canvas to the window and listens for resize events. Call `destroy()` when removing the canvas. Optimization can store a count shared across instances on the same origin. [src/Starfield.js:constructor] [src/Starfield.js:destroy] [src/Starfield.js:_runOptimization]
+- Each instance follows the window by default or its parent in container mode. Call `destroy()` when removing the canvas. Optimization can store a count shared across instances on the same origin. [src/Starfield.js:constructor] [src/Starfield.js:destroy] [src/Starfield.js:_runOptimization]
 - Building overwrites `src/version.js` and copies files into `dist/`. npm also runs this build before publishing. [scripts/build.cjs:fs.writeFileSync] [scripts/build.cjs:execSync] [package.json:scripts.prepublishOnly]
 
 ### System Verification

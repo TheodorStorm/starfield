@@ -6,7 +6,7 @@ const canvas = $('starfield-canvas');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const defaults = {
   ...scenes.Classic, debug: false, reducedMotion: 'system', autoStart: true,
-  targetFPS: 60, maxStarCount: 10000, deviceDetection: { mobile: 200, desktop: 500 },
+  pointerParallax: 0, resizeMode: 'window', pixelRatio: 1, targetFPS: 60, maxStarCount: 10000, deviceDetection: { mobile: 200, desktop: 500 },
 };
 const clone = value => JSON.parse(JSON.stringify(value));
 let options = clone(defaults);
@@ -26,9 +26,12 @@ function stats() {
   $('star-count').textContent = field.getStarCount().toLocaleString('en-US');
   $('fps-display').textContent = !field.isRunning ? 'Paused' : reduced ? 'Static'
     : field.getCurrentFPS() ? field.getCurrentFPS() + ' FPS' : 'Calibrating…';
+  $('warp').disabled = !field.isRunning || reduced;
+  $('cancel').disabled = !field._jump;
+  $('effective').textContent = 'Base ' + options.speed + ' · Current ' + field.effectiveSpeed.toFixed(2);
   $('pause').textContent = field.isRunning ? 'Pause' : 'Play';
   $('reduced').hidden = !reduced;
-  $('resolution').textContent = canvas.width + ' × ' + canvas.height + ' · Canvas 2D';
+  $('resolution').textContent = canvas.width + ' × ' + canvas.height + ' · Canvas 2D · ' + field._ratio() + '×';
   const { trial, retryAt, reduceAt } = field.performanceStats;
   const state = !field.isRunning || reduced ? 'Suspended'
     : options.starCount !== 'auto' ? 'Manual start · FPS protection on'
@@ -38,15 +41,17 @@ function stats() {
   $('optimizer').textContent = state + ' · Target ' + options.targetFPS + ' FPS';
   $('custom').textContent = edited ? 'Modified' : '';
   $('count-help').textContent = options.starCount === 'auto'
-    ? 'Starts from a saved or device count. Tries more stars when FPS is stable and rolls back if the new load is too high.'
+    ? field.getStarCount() === options.maxStarCount
+      ? options.maxStarCount < 50000
+        ? 'Auto reached your population cap. Raise it to test more stars at the same target FPS.'
+        : 'Auto reached the package limit of 50,000 stars.'
+      : 'Auto tests more stars while FPS is stable and rolls back if FPS drops. The population cap limits the search.'
     : 'Raise Requested stars to add stars now, up to the population cap.';
 }
 
 function recreate() {
   field?.destroy();
   field = new Starfield(canvas, options);
-  window.removeEventListener('resize', redrawPaused);
-  window.addEventListener('resize', redrawPaused);
   stats();
 }
 
@@ -78,6 +83,7 @@ function slider(group, key, label, min, max, step) {
   number.setAttribute('aria-label', label + ' value');
   const [name, prop, index] = key.split('.');
   function refresh() {
+    if (name === 'pixelRatio' && options.pixelRatio === 'device') return;
     const value = name === 'starCount' ? requested : key.split('.').reduce((obj, k) => obj[k], options);
     number.value = range.value = value;
     number.disabled = range.disabled = name === 'starCount' && options.starCount === 'auto';
@@ -110,6 +116,13 @@ function syncSliders() {
   sliders.forEach(refresh => refresh());
 }
 
+slider('pointer', 'pointerParallax', 'Pointer parallax', 0, 1, 0.01);
+$('warp').onclick = () => {
+  if (!$('duration').reportValidity() || !$('intensity').reportValidity()) return;
+  field.warp({ duration: $('duration').valueAsNumber, intensity: $('intensity').valueAsNumber });
+  stats();
+};
+$('cancel').onclick = () => { field.cancelWarp(); stats(); };
 slider('motion-sliders', 'speed', 'Speed', 0.01, 10, 0.01);
 slider('motion-sliders', 'trailEffect', 'Trail length', 0, 1, 0.01);
 slider('motion-sliders', 'cameraDrift', 'Camera drift', 0, 1, 0.01);
@@ -124,6 +137,16 @@ slider('star-sliders', 'starColors.hue.0', 'Hue start', 0, 360, 1);
 slider('star-sliders', 'starColors.hue.1', 'Hue end', 0, 360, 1);
 slider('star-sliders', 'starColors.saturation', 'Saturation', 0, 100, 1);
 slider('star-sliders', 'starColors.lightness', 'Lightness', 0, 100, 1);
+slider('ratio-settings', 'pixelRatio', 'Pixel ratio', 0.5, 3, 0.1);
+$('fit').onchange = e => {
+  $('viewport').classList.toggle('embedded', e.target.value === 'container');
+  apply({ resizeMode: e.target.value }, false);
+};
+$('deviceRatio').onchange = e => {
+  $('ratio-settings').hidden = e.target.checked;
+  apply({ pixelRatio: e.target.checked ? 'device' : 1 }, false);
+  if (!e.target.checked) syncSliders();
+};
 slider('device', 'deviceDetection.mobile', 'Mobile count', 1, 10000, 1);
 slider('device', 'deviceDetection.desktop', 'Desktop count', 1, 10000, 1);
 
@@ -197,6 +220,8 @@ function refresh() {
   $('gradient').checked = true;
   $('auto').checked = false;
   $('motion').value = options.reducedMotion;
+  $('fit').value = options.resizeMode;
+  $('deviceRatio').checked = $('ratio-settings').hidden = options.pixelRatio === 'device';
   for (const key of ['debug', 'autoStart']) $(key).checked = options[key];
   for (const button of $('presets').children) button.setAttribute('aria-pressed', button.textContent === preset);
   edited = false;
@@ -239,6 +264,9 @@ for (const [name, scene] of Object.entries(scenes)) {
 }
 $('reset').onclick = () => {
   options = clone(defaults);
+  $('duration').value = 3000;
+  $('intensity').value = 8;
+  $('viewport').classList.remove('embedded');
   preset = 'Classic';
   $('overlay').checked = $('grid').checked = false;
   document.body.classList.remove('grid');
@@ -267,7 +295,9 @@ const snippet = dialog.querySelector('textarea');
 $('code').onclick = () => {
   snippet.value = [
     '<style>body { margin: 0; overflow: hidden; } canvas { display: block; }</style>',
-    '<canvas id="stars"></canvas>',
+    options.resizeMode === 'container'
+      ? '<div style="width: 100%; height: 60vh"><canvas id="stars"></canvas></div>'
+      : '<canvas id="stars"></canvas>',
     '<script type="module">',
     "  import Starfield from '@byteventures/starfield';",
     "  const field = new Starfield('#stars', " + JSON.stringify(options, null, 2).replaceAll('\n', '\n  ') + ');',
@@ -290,8 +320,5 @@ $('copy').onclick = async () => {
 recreate();
 refresh();
 motion.addEventListener('change', stats);
-function redrawPaused() {
-  if (!field.isRunning) field._render();
-  stats();
-}
+window.addEventListener('resize', () => requestAnimationFrame(stats));
 document.addEventListener('visibilitychange', stats);

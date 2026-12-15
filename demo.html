@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="./playground/style.css">
 </head>
 <body>
-  <canvas id="starfield-canvas" aria-hidden="true"></canvas>
+  <div id="viewport"><canvas id="starfield-canvas" aria-hidden="true"></canvas></div>
   <header>
     <svg viewBox="0 0 32 32" width="32" height="32" fill="currentColor" aria-hidden="true">
       <path d="M14 2Q15 16 28 17Q15 18 14 32Q13 18 0 17Q13 16 14 2M26 0Q26 6 32 6Q26 6 26 12Q26 6 20 6Q26 6 26 0"/>
@@ -31,6 +31,7 @@
         <button data-section="motion-settings" aria-pressed="true">Motion</button>
         <button data-section="stars">Stars</button>
         <button data-section="background">Backdrop</button>
+        <button data-section="interaction">Warp</button>
         <button data-section="setup">Setup</button>
       </nav>
       <section id="motion-settings" aria-label="Motion">
@@ -43,6 +44,14 @@
           <select id="motion"><option value="system">Follow system</option><option value="always">Always reduce</option><option value="never">Never reduce</option></select>
         </label>
         <p id="reduced" hidden>Static view. Motion and calibration are suspended.</p>
+      </section>
+      <section id="interaction" aria-label="Interaction" hidden>
+        <div id="pointer"></div>
+        <label class="row">Duration (ms) <input id="duration" type="number" min="100" max="15000" value="3000" required></label>
+        <label class="row">Intensity (×) <input id="intensity" type="number" min="1" max="12" value="8" step="0.1" required></label>
+        <div class="row"><button id="warp">Warp</button><button id="cancel">Cancel warp</button></div>
+        <p id="effective"></p>
+        <p>Move the pointer across the preview to steer. Warp is available during animated playback.</p>
       </section>
       <section id="stars" aria-label="Stars" hidden>
         <label class="row">Automatic density <input id="auto" type="checkbox"></label>
@@ -65,6 +74,11 @@
       <section id="setup" aria-label="Setup" hidden>
         <label class="row">Start on creation <input id="autoStart" type="checkbox"></label>
         <label class="row">Log calibration in console <input id="debug" type="checkbox"></label>
+        <label class="row">Canvas size
+          <select id="fit"><option value="window">Window</option><option value="container">Container</option></select>
+        </label>
+        <label class="row">Use device pixel ratio <input id="deviceRatio" type="checkbox"></label>
+        <div id="ratio-settings"></div>
         <div id="device"></div>
         <p>Device counts apply in auto mode when there is no cached count. Recreate to test startup behavior.</p>
         <button id="restart">Recreate instance</button>
