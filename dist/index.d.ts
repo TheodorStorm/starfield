@@ -43,7 +43,7 @@ export interface StarSize {
  */
 export interface BackgroundColorStop {
   /**
-   * Position in gradient (0-1, where 0 is center and 1 is edge for radial gradients)
+   * Finite position from 0 (center) to 1 (one full longer canvas dimension from center)
    */
   stop: number;
 
@@ -93,7 +93,8 @@ export interface DeviceDetection {
  */
 export interface StarfieldOptions {
   /**
-   * Number of stars or 'auto' for device-based detection
+   * Initial count (1–50,000) or 'auto' for cached or device-based selection.
+   * Both modes respect maxStarCount and allow FPS adjustments.
    * @default 'auto'
    */
   starCount?: number | 'auto';
@@ -121,12 +122,12 @@ export interface StarfieldOptions {
   starSize?: Partial<StarSize>;
 
   /**
-   * Background gradient configuration
+   * Set false to disable. A partial update after false uses gradient defaults.
    */
   background?: Partial<Background> | false;
 
   /**
-   * Motion blur trail intensity (0-1, where 0=no trails, 1=long trails)
+   * Trail length from 0 (off) to 1 (longest). Trails fade for up to 500 ms after exit.
    * @default 0.3
    */
   trailEffect?: number;
@@ -149,7 +150,7 @@ export interface StarfieldOptions {
   debug?: boolean;
 
   /**
-   * Maximum star count cap for auto-optimization
+   * Maximum active stars (100–50,000). Lowering the cap takes effect immediately.
    * @default 10000
    */
   maxStarCount?: number;
@@ -201,7 +202,7 @@ export default class Starfield {
   stop(): void;
 
   /**
-   * Update configuration and restart if running
+   * Apply a partial configuration without restarting playback
    * @param newConfig - Partial configuration to merge with current config
    */
   updateConfig(newConfig: Partial<StarfieldOptions>): void;
@@ -209,7 +210,7 @@ export default class Starfield {
   /**
    * Get current frames per second (FPS)
    * Returns rolling average FPS based on recent frame times
-   * @returns Current FPS or 0 if animation is not running
+   * @returns Zero until ten samples, then rounded FPS. Stopping retains the last reading.
    */
   getCurrentFPS(): number;
 

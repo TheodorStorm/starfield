@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Starfield trail regression</title>
+<pre id="result">Checking source and distribution…</pre>
+<script type="module">
+  import Source from '../src/index.js';
+  import Built from '../dist/index.js';
+
+  const result = document.querySelector('#result');
+  const translucent = {
+    type: 'radial',
+    colors: [{ stop: 0, color: '#82274188' }, { stop: 1, color: '#12103366' }],
+  };
+
+  function check(Starfield, background, trailEffect, label) {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const field = new Starfield(canvas, {
+      autoStart: false, starCount: 1, speed: 4, trailEffect, ...background,
+    });
+    try {
+      canvas.width = 160;
+      canvas.height = 100;
+      field.centerX = 80;
+      field.centerY = 50;
+      const pixels = () => ctx.getImageData(0, 0, 160, 100).data;
+      const star = field.stars[0];
+      star.x = 100000;
+      field._render();
+      const clean = pixels();
+
+      Object.assign(star, { x: 60, y: 0, z: 240, startZ: 240, baseSize: 2, hue: 210 });
+      for (let frame = 0; frame < 50; frame++) {
+        field._update(1000 / 60);
+        field._render();
+      }
+      const moving = pixels();
+      if (!moving.some((v, i) => v !== clean[i])) throw new Error(label + ' missing star');
+      if (trailEffect >= 0.8) {
+        // The current star is centered at x ≈ 133 with radius < 2.
+        const tail = (50 * 160 + 129) * 4;
+        if (moving.slice(tail, tail + 4).every((v, i) => v === clean[tail + i])) {
+          throw new Error(label + ' missing visible trail');
+        }
+      }
+
+      field._update(200); // z = -8, still well inside the right edge.
+      field._render();
+      if (star.z !== -8 || !pixels().some((v, i) => v !== clean[i])) {
+        throw new Error(label + ' disappeared inside viewport');
+      }
+
+      // Move the center to the right edge. The star still overlaps the canvas.
+      field._update(67 / 4 * 1000 / 60);
+      field._render();
+      if (star.startZ !== 240 || !pixels().some((v, i) => v !== clean[i])) {
+        throw new Error(label + ' recycled before clearing the edge');
+      }
+      field._update(3 * 1000 / 60);
+      if (star.z !== star.startZ) throw new Error(label + ' missed exit');
+      field.stars.length = 0; // Isolate the detached trail from the new star.
+      field._render();
+      const energy = () => pixels().reduce((sum, v, i) => sum + Math.abs(v - clean[i]), 0);
+      const initial = energy();
+      if (trailEffect === 0 && initial) throw new Error(label + ' unexpected trail');
+      if (trailEffect >= 0.8) {
+        if (!initial) throw new Error(label + ' trail vanished on exit');
+        field._update(50);
+        field._render();
+        const faded = energy();
+        if (faded <= 0 || faded >= initial) throw new Error(label + ' trail did not fade');
+      }
+
+      for (let frame = 1; frame <= 300; frame++) {
+        field._update(1000 / 60);
+        field._render();
+        if (frame === 31 || frame === 300) {
+          const index = pixels().findIndex((v, i) => v !== clean[i]);
+          if (index >= 0 || field.exitingTrails.length) {
+            throw new Error(label + ' residue at byte ' + index + ', frame ' + frame);
+          }
+        }
+      }
+    } finally {
+      field.destroy();
+    }
+  }
+
+  try {
+    let checks = 0;
+    for (const [build, Starfield] of Object.entries({ Source, Built })) {
+      for (const options of [{}, { background: false }, { background: translucent }]) {
+        for (const strength of [0, 0.3, 0.8, 0.95, 1]) {
+          check(Starfield, options, strength, build + ' ' + JSON.stringify(options) + ' ' + strength);
+          checks++;
+        }
+      }
+    }
+    result.textContent = 'Passed ' + checks + ' trail checks.';
+  } catch (error) {
+    result.textContent = error.message;
+    throw error;
+  }
+</script>

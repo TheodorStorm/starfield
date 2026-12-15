@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-15
+
+### Changed
+- Stars travel beyond the canvas edge before recycling. Their radius grows to at most twice the base size.
+- Trails now follow each star's path and fade independently for up to 500 ms after exit. Even at `trailEffect: 1`, streaks eventually disappear. The default remains 0.3.
+- Numeric `starCount` now accepts up to 50,000. The `maxStarCount` cap applies at startup and during live updates, and still defaults to 10,000.
+
+### Fixed
+- Redraw each frame from star positions to prevent permanent pixel residue on opaque, translucent and transparent backgrounds.
+- Restore gradient defaults when re-enabling a disabled background and reject non-finite color stops before applying updates.
+- Prevent FPS optimization from interrupting playback when the count rises above 10,000.
+- Preserve embedded `.git` text when generating the repository URL.
+
+### Added
+- Browser regression checks for star exits, trail fading and pixel cleanup in both source and packaged builds.
+
 ## [2.1.0] - 2026-04-24
 
 ### Fixed
@@ -145,6 +161,7 @@ const starfield = new Starfield('#canvas', {
 - TypeScript support with full type definitions
 - ES Module distribution
 
+[2.2.0]: https://github.com/TheodorStorm/starfield/compare/v2.1.0...v2.2.0
 [2.0.3]: https://github.com/byteventures/starfield/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/byteventures/starfield/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/byteventures/starfield/compare/v2.0.0...v2.0.1

@@ -93,7 +93,7 @@ new Starfield('#canvas', {
     type: 'radial',
     colors: [
       { stop: 0, color: '#ff0000' },  // center (was 0% in CSS)
-      { stop: 1, color: '#0000ff' }   // edge (was 100% in CSS)
+      { stop: 1, color: '#0000ff' }   // outer gradient stop
     ]
   }
 });
@@ -118,7 +118,7 @@ All options are optional. The defaults create a colorful starfield with blue-pur
 
 ```javascript
 const starfield = new Starfield('#myCanvas', {
-  // Number of stars or 'auto' for device detection
+  // Initial count (1–50,000) or 'auto' for cached or device-based selection
   starCount: 'auto', // 'auto' | number (default: 'auto')
 
   // Animation speed (higher = faster)
@@ -145,7 +145,7 @@ const starfield = new Starfield('#myCanvas', {
     type: 'radial',                    // gradient type (default: 'radial')
     colors: [
       { stop: 0, color: '#000000' },   // center color (default: black)
-      { stop: 1, color: '#341b6f' },   // edge color (default: deep purple)
+      { stop: 1, color: '#341b6f' },   // outer gradient stop (deep purple)
     ],
   },
   // Or disable background:
@@ -166,10 +166,12 @@ const starfield = new Starfield('#myCanvas', {
   // Enable debug logging for performance optimization
   debug: false, // boolean (default: false)
 
-  // Maximum star count for auto-optimization
+  // Maximum active stars at startup and during playback (100–50,000)
   maxStarCount: 10000, // number (default: 10000)
 });
 ```
+
+The radial gradient starts at the canvas center. Stop 1 is a full canvas width or height away, whichever is larger, so it falls beyond the visible corners. On a landscape canvas, stop 0.5 reaches the left and right edges at mid-height. Stop positions must be finite numbers from 0 to 1.
 
 ## API Methods
 
@@ -195,7 +197,9 @@ starfield.resize();
 ```
 
 ### `updateConfig(newConfig)`
-Update configuration and restart if running.
+Apply a partial configuration without restarting the animation. A running instance uses the changes on its next frame.
+
+After `background: false`, use `updateConfig({ background: {} })` to restore the default gradient. A partial gradient update in this state fills omitted settings from the defaults.
 
 ```javascript
 starfield.updateConfig({
@@ -205,7 +209,7 @@ starfield.updateConfig({
 ```
 
 ### `getCurrentFPS()`
-Get current frames per second (returns rolling average).
+Get the rounded rolling frame rate. It starts at zero until ten frames have been sampled. Stopping retains the last reading.
 
 ```javascript
 const fps = starfield.getCurrentFPS();
@@ -249,7 +253,7 @@ new Starfield('#canvas', {
 // Lighter version for mobile
 new Starfield('#canvas', {
   starCount: 150,
-  trailEffect: 0.2, // Shorter trails = better performance
+  trailEffect: 0.2, // Shorter trails
 });
 
 // High-quality for desktop
@@ -393,19 +397,18 @@ Tested on:
 
 ### Automatic FPS Optimization (v2.0.0+)
 
-The library includes an intelligent auto-optimization system that automatically adjusts star count to maintain smooth 60 FPS animation:
+Starfield targets 60 FPS by adjusting the star count in two phases.
 
 **Two-Phase Optimization:**
 1. **Initial Calibration** (1-second measurements, up to 8 attempts)
-   - Aggressively finds optimal star count on first load
-   - Quickly adapts to device capabilities
+   - Accepts 54–90 FPS without further calibration.
 
-2. **Continuous Optimization** (3-second measurements every 10 seconds)
-   - Conservatively adjusts during runtime
-   - Maintains performance as conditions change
+2. **Continuous Optimization** (3-second measurement intervals, at least 10 seconds between adjustments)
+   - Leaves the count unchanged at 51–78 FPS.
+   - Outside that range, limits each step to about 20% before applying count bounds and skips changes below 5%.
 
 **localStorage Caching:**
-The optimized star count is cached in localStorage for instant adaptation on repeat visits. Each domain/path gets its own cached value.
+With `starCount: 'auto'`, Starfield checks localStorage for a cached count before using device detection. Pages on the same origin share the key `@byteventures/starfield:optimized-count`.
 
 **Debug Mode:**
 Enable debug logging to monitor optimization in action:
@@ -422,11 +425,41 @@ Animation speed is normalized using delta time compensation, ensuring consistent
 ### Performance Tips
 
 1. **Use Auto Star Count**: Set `starCount: 'auto'` (default) to let the library optimize automatically
-2. **Monitor Performance**: Enable `debug: true` to see real-time FPS and optimization decisions
-3. **Trail Effect**: Lower `trailEffect` values improve performance but reduce visual smoothness
-4. **Manual Override**: Set specific `starCount` if you need consistent visuals across all devices
+2. **Monitor Performance**: Use `getCurrentFPS()` for live readings. Debug mode logs calibration and adjustments and can stay quiet while the count is stable.
+3. **Trail Effect**: Set `trailEffect` to 0 for crisp points or increase it toward 1 for longer streaks. Stars travel beyond the canvas edge before recycling. The remaining streak shortens and fades independently for up to half a second of animation time.
+4. **Starting Count**: A numeric `starCount` skips initial device detection. FPS optimization can still change the count.
 5. **Background Gradient**: Set `background: false` if you have your own background to reduce rendering overhead
-6. **Max Star Cap**: Adjust `maxStarCount` if you want to limit the maximum number of stars (default: 10000)
+6. **Max Star Cap**: `maxStarCount` defaults to 10,000 and limits explicit, automatic and optimized counts. Lowering it trims excess stars immediately. Raising it allows future increases. To increase the count immediately, pass `starCount` in the same update.
+
+## Repository Blueprint
+
+### System Overview
+
+The browser demo loads the renderer directly from source. Package consumers load the built ES module and its matching TypeScript declarations. [demo.html:Starfield] [package.json:exports]
+
+### Subdirectories & System Boundaries
+
+- [Runtime and public interface](./src/README.md) covers the canvas renderer, configuration, playback and FPS optimization. [src/index.js:Starfield]
+- [Package build](./scripts/README.md) generates version metadata and copies JavaScript and declarations into `dist/`. [scripts/build.cjs:versionContent] [scripts/build.cjs:execSync]
+
+### Global Invariants
+
+- Keep the default and named `Starfield` exports aligned with the class declaration. The package root resolves to `dist/index.js` and `dist/index.d.ts`. [src/index.js:Starfield] [src/index.d.ts:Starfield] [package.json:exports]
+- Keep version and repository metadata in `package.json`. The build regenerates the constants used by the browser startup log. [scripts/build.cjs:versionContent] [src/Starfield.js:constructor]
+
+### Global Side Effects
+
+- Each instance resizes its canvas to the window and listens for resize events. Call `destroy()` when removing the canvas. Optimization can store a count shared across instances on the same origin. [src/Starfield.js:constructor] [src/Starfield.js:destroy] [src/Starfield.js:_runOptimization]
+- Building overwrites `src/version.js` and copies files into `dist/`. npm also runs this build before publishing. [scripts/build.cjs:fs.writeFileSync] [scripts/build.cjs:execSync] [package.json:scripts.prepublishOnly]
+
+### System Verification
+
+Use Node.js 14 or newer. The package has no automated test script. [package.json:engines.node] [package.json:scripts]
+
+1. Run `npm ci` and `npm run build` from the repository root. Review the generated files.
+2. Run `npm run dev`. In [the source demo](http://localhost:3000/demo.html), change speed, trails and gradient colors. Resize the window and watch for lingering pixels as stars reset.
+3. Open [the packaged example](http://localhost:3000/examples/basic.html) to check the built entry point. Check both pages for console errors.
+4. Open [the trail regression test](http://localhost:3000/tests/trails.html) to compare reset frames against clean backgrounds in both builds.
 
 ## License
 

@@ -19,7 +19,7 @@ export default class Starfield {
    */
   static defaults = {
     starCount: 'auto', // number or 'auto' for device detection
-    maxStarCount: 10000, // maximum stars for auto-optimization
+    maxStarCount: 10000, // maximum active stars
     speed: 0.6,
     focalLength: 300,
     starColors: {
@@ -35,10 +35,10 @@ export default class Starfield {
       type: 'radial',
       colors: [
         { stop: 0, color: '#000000' },  // Black (center) - RGB(0,0,0)
-        { stop: 1, color: '#341b6f' },  // Deep purple (edges) - RGB(52,27,111)
+        { stop: 1, color: '#341b6f' },  // Deep purple (outer stop) - RGB(52,27,111)
       ],
     },
-    trailEffect: 0.3, // opacity for motion blur (0-1)
+    trailEffect: 0.3, // relative trail length (0-1)
     autoStart: true,
     debug: false, // enable console logging for calibration/optimization
     deviceDetection: {
@@ -76,6 +76,7 @@ export default class Starfield {
     // Initialize state
     this.ctx = this.canvas.getContext('2d');
     this.stars = [];
+    this.exitingTrails = [];
     this.animationId = null;
     this.isRunning = false;
     this.backgroundGradient = null; // Cached gradient object
@@ -104,10 +105,7 @@ export default class Starfield {
     };
 
     // Determine star count
-    this.starCount =
-      this.config.starCount === 'auto'
-        ? this._detectDeviceCapability()
-        : this.config.starCount;
+    this.starCount = this._resolveStarCount(this.config.starCount);
 
     // Initialize stars
     for (let i = 0; i < this.starCount; i++) {
@@ -187,7 +185,7 @@ export default class Starfield {
     }
 
     if (config.starCount !== undefined && config.starCount !== 'auto') {
-      validate(config.starCount, 1, 10000, 'starCount');
+      validate(config.starCount, 1, 50000, 'starCount');
     }
 
     if (config.maxStarCount !== undefined) {
@@ -252,7 +250,7 @@ export default class Starfield {
           if (!this._isObject(cs)) {
             throw new Error(`background.colors[${i}] must be an object with { stop, color }`);
           }
-          if (typeof cs.stop !== 'number' || cs.stop < 0 || cs.stop > 1) {
+          if (!Number.isFinite(cs.stop) || cs.stop < 0 || cs.stop > 1) {
             throw new Error(`background.colors[${i}].stop must be a number between 0 and 1`);
           }
           if (typeof cs.color !== 'string') {
@@ -306,6 +304,15 @@ export default class Starfield {
   }
 
   /**
+   * Apply the active cap to explicit, cached and device-based counts.
+   * @private
+   */
+  _resolveStarCount(count) {
+    const requested = count === 'auto' ? this._detectDeviceCapability() : count;
+    return Math.floor(Math.min(requested, this.config.maxStarCount));
+  }
+
+  /**
    * Detect device capability and return appropriate star count
    * @private
    */
@@ -349,6 +356,7 @@ export default class Starfield {
    * Resize canvas to match window size
    */
   resize() {
+    this.exitingTrails.length = 0;
     this.canvas.width = window.innerWidth;
     this.canvas.height = window.innerHeight;
     this.centerX = this.canvas.width / 2;
@@ -370,7 +378,10 @@ export default class Starfield {
 
     star.x = (Math.random() - 0.5) * 2000;
     star.y = (Math.random() - 0.5) * 2000;
+    // A ray through the exact center never crosses a screen edge.
+    if (star.x === 0 && star.y === 0) star.x = 1;
     star.z = Math.random() * 2000;
+    star.startZ = star.z;
     star.baseSize = starSize.min + Math.random() * (starSize.max - starSize.min);
     star.hue = minHue + Math.random() * (maxHue - minHue);
     return star;
@@ -403,17 +414,88 @@ export default class Starfield {
    * @param {number} deltaTime - Time elapsed since last frame in milliseconds
    */
   _update(deltaTime) {
-    // Normalize to 60 FPS baseline for frame-rate independent movement
-    const speed = this.config.speed * deltaTime * 60 / 1000;
-    for (let i = 0; i < this.stars.length; i++) {
-      const star = this.stars[i];
-      star.z -= speed;
-      // Reset at the camera plane (z=0) so scale never exceeds 1 and stars
-      // don't pop to 3x size in the final few frames before disappearing.
-      if (star.z <= 0) {
-        this._resetStar(star);
+    const { speed, focalLength, trailEffect } = this.config;
+    const steps = deltaTime * 60 / 1000;
+    const distance = speed * steps;
+    const lifetime = this._trailFrames(trailEffect);
+
+    // Advance detached tails independently of their recycled stars.
+    let live = 0;
+    for (const trail of this.exitingTrails) {
+      trail.age += steps;
+      if (trail.age < trail.lifetime) this.exitingTrails[live++] = trail;
+    }
+    this.exitingTrails.length = live;
+
+    for (const star of this.stars) {
+      const previousZ = star.z;
+      star.z -= distance;
+
+      // Solve for the depth where the entire disc has passed either edge.
+      // The projection denominator is focalLength + z, so z=0 is still visible.
+      const margin = 2 * star.baseSize;
+      const exitZ = focalLength * (Math.max(
+        Math.abs(star.x) / (this.centerX + margin),
+        Math.abs(star.y) / (this.centerY + margin)
+      ) - 1);
+      if (star.z > exitZ) continue;
+
+      // Account for the part of this frame already spent outside the viewport.
+      const age = (exitZ - star.z) / speed;
+      if (previousZ > exitZ && age < lifetime && exitZ > -focalLength) {
+        this.exitingTrails.push({ ...star, z: exitZ, age, lifetime, speed });
+      }
+      this._resetStar(star);
+    }
+  }
+
+  /**
+   * Trail duration in 60 Hz frame units, capped at half a second.
+   * @private
+   */
+  _trailFrames(strength) {
+    return 30 * strength / (10 - 9 * strength);
+  }
+
+  /**
+   * Draw a projected star or the remaining segment of an exiting trail.
+   * @private
+   */
+  _drawStar(star, trailDepth, opacity = 1, trailOnly = false) {
+    const { focalLength, starColors } = this.config;
+    const ctx = this.ctx;
+    const p = this._project(star.x, star.y, star.z);
+    if (!Number.isFinite(p.scale) || p.scale <= 0) return;
+
+    // Limit growth near the camera without limiting outward motion.
+    const size = star.baseSize * Math.min(2, p.scale);
+    const brightness = Math.min(1, p.scale * 0.7) * opacity;
+    const color = `hsla(${star.hue}, ${starColors.saturation}%, ${starColors.lightness}%, ${brightness})`;
+    const depth = Math.min(trailDepth, star.startZ - star.z);
+    if (depth > 0) {
+      const fraction = depth / (focalLength + star.z + depth);
+      const dx = (p.x - this.centerX) * fraction;
+      const dy = (p.y - this.centerY) * fraction;
+      if (dx * dx + dy * dy > size * size) {
+        const x = p.x - dx;
+        const y = p.y - dy;
+        const fade = ctx.createLinearGradient(x, y, p.x, p.y);
+        fade.addColorStop(0, 'transparent');
+        fade.addColorStop(1, color);
+        ctx.strokeStyle = fade;
+        ctx.lineWidth = size * 2;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
       }
     }
+
+    if (trailOnly) return;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   /**
@@ -421,41 +503,16 @@ export default class Starfield {
    * @private
    */
   _render() {
-    const { trailEffect, starColors } = this.config;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
+    // Redraw from geometry so rounding cannot preserve old pixels.
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this._drawBackgroundGradient();
 
-    if (trailEffect > 0) {
-      // Fade prior frame by reducing its alpha channel, then refill the
-      // background underneath. Fading alpha (not RGB) lets residual pixels
-      // reach fully transparent via integer truncation, so trails vanish
-      // cleanly. A source-over blend at low globalAlpha cannot: its RGB
-      // math has fixed points 1-2 units off bg that rounding never leaves.
-      this.ctx.globalCompositeOperation = 'destination-out';
-      this.ctx.fillStyle = `rgba(0,0,0,${1 - trailEffect})`;
-      this.ctx.fillRect(0, 0, w, h);
-
-      this.ctx.globalCompositeOperation = 'destination-over';
-      this._drawBackgroundGradient();
-
-      this.ctx.globalCompositeOperation = 'source-over';
-    } else {
-      this.ctx.clearRect(0, 0, w, h);
-      this._drawBackgroundGradient();
+    for (const trail of this.exitingTrails) {
+      const remaining = trail.lifetime - trail.age;
+      this._drawStar(trail, remaining * trail.speed, remaining / trail.lifetime, true);
     }
-
-    this.stars.forEach((star) => {
-      const p = this._project(star.x, star.y, star.z);
-      if (p.scale <= 0) return;
-
-      const size = star.baseSize * p.scale;
-      const brightness = Math.min(1, p.scale * 0.7) * Math.min(1, star.z / 30);
-
-      this.ctx.fillStyle = `hsla(${star.hue}, ${starColors.saturation}%, ${starColors.lightness}%, ${brightness})`;
-      this.ctx.beginPath();
-      this.ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
-      this.ctx.fill();
-    });
+    const trailDepth = this.config.speed * this._trailFrames(this.config.trailEffect);
+    for (const star of this.stars) this._drawStar(star, trailDepth);
   }
 
   /**
@@ -531,7 +588,7 @@ export default class Starfield {
     const measuredFPS = stats.measuredFPS;
     const targetFPS = stats.targetFPS;
     const fpsRatio = measuredFPS / targetFPS;
-    const maxStars = this.config.maxStarCount;
+    const maxStars = Math.floor(this.config.maxStarCount);
 
     if (isInitialPhase) {
       // INITIAL CALIBRATION (aggressive)
@@ -606,7 +663,7 @@ export default class Starfield {
       // Reset calibration timer for next measurement (keep timestamps for rolling window)
       stats.calibrationStartTime = now;
 
-      // Apply adjustment (this will restart animation)
+      // Apply the adjustment in the current frame.
       this.updateConfig({ starCount: clampedCount });
 
     } else {
@@ -692,15 +749,16 @@ export default class Starfield {
     // Validate new config before merging
     this._validateConfig(newConfig);
 
-    // Merge new config
-    this.config = this._mergeDeep(this.config, newConfig);
+    // A disabled gradient has no settings to merge a partial patch into.
+    const base = this.config.background === false && this._isObject(newConfig.background)
+      ? { ...this.config, background: Starfield.defaults.background }
+      : this.config;
+    this.config = this._mergeDeep(base, newConfig);
 
-    if (newConfig.starCount !== undefined) {
+    if (newConfig.starCount !== undefined || newConfig.maxStarCount !== undefined) {
       const oldStarCount = this.starCount;
-      this.starCount =
-        this.config.starCount === 'auto'
-          ? this._detectDeviceCapability()
-          : this.config.starCount;
+      const requested = newConfig.starCount !== undefined ? newConfig.starCount : oldStarCount;
+      this.starCount = this._resolveStarCount(requested);
 
       if (this.starCount > oldStarCount) {
         const starsToAdd = this.starCount - oldStarCount;
@@ -728,6 +786,10 @@ export default class Starfield {
       });
     }
 
+    if (newConfig.trailEffect === 0 || newConfig.focalLength !== undefined) {
+      this.exitingTrails.length = 0;
+    }
+
     // Invalidate gradient cache if background changed
     if (newConfig.background !== undefined) {
       this.backgroundGradient = null;
@@ -742,10 +804,11 @@ export default class Starfield {
     window.removeEventListener('resize', this._boundResize);
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.stars = [];
+    this.exitingTrails.length = 0;
   }
 
   /**
-   * Get current measured FPS from rolling 120-frame window
+   * Get current measured FPS from the rolling timestamp window
    * @returns {number} Current FPS (0 if fewer than 10 frames collected)
    */
   getCurrentFPS() {

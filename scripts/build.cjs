@@ -10,7 +10,7 @@ const pkg = require('../package.json');
 // Generate version.js
 const versionContent = `// Auto-generated during build from package.json
 export const VERSION = '${pkg.version}';
-export const REPO_URL = '${pkg.repository.url.replace('git+', '').replace('.git', '')}';
+export const REPO_URL = '${pkg.repository.url.replace(/^git\+/, '').replace(/\.git$/, '')}';
 `;
 
 fs.writeFileSync(path.join(__dirname, '../src/version.js'), versionContent);
