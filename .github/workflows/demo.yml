@@ -1,8 +1,10 @@
 name: Publish stable demo
 
 on:
-  release:
-    types: [published]
+  # Pages permits the default branch. A release event runs on its tag instead.
+  workflow_run:
+    workflows: [Check stable release]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +16,10 @@ concurrency:
 
 jobs:
   package:
-    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.display_title == 'Check stable release')
     runs-on: ubuntu-latest
     steps:
       - name: Resolve stable GitHub release
