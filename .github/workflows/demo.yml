@@ -34,13 +34,18 @@ jobs:
           TAG: ${{ steps.stable.outputs.tag }}
         run: |
           test "v$(jq -r .version package.json)" = "$TAG"
-          mkdir -p site/src
+          mkdir site
+          mkdir site/src
           cp demo.html site/index.html
           cp demo.html site/demo.html
-          cp dist/*.js site/src/
+          cp dist/{index,Starfield,version}.js site/src/
+          node --input-type=module -e "
+            import Field, { Starfield } from './site/src/index.js';
+            import { VERSION } from './site/src/version.js';
+            if (Field !== Starfield || 'v' + VERSION !== process.env.TAG) process.exit(1);"
           if test -d playground; then
             mkdir -p site/playground site/examples
-            cp playground/*.js playground/*.css site/playground/
+            cp playground/{app.js,scenes.js,style.css} site/playground/
             cp examples/night-sky.html site/examples/
           fi
           test -s site/src/Starfield.js
