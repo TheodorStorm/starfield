@@ -1,0 +1,465 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Starfield playback regression</title>
+<pre id="result">Checking source and distribution…</pre>
+<script type="module">
+  import Source from '../src/index.js';
+  import Built from '../dist/index.js';
+
+  const result = document.querySelector('#result');
+  let assertions = 0;
+  function check(condition, message) {
+    if (!condition) throw new Error(message);
+    assertions++;
+  }
+
+  // Restore every browser hook even if an assertion fails.
+  const undo = [];
+  function replace(target, key, value) {
+    const original = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, writable: true, value });
+    undo.push(() => {
+      if (original) Object.defineProperty(target, key, original);
+      else delete target[key];
+    });
+  }
+
+  let now = 100;
+  let nextId = 0;
+  let writes = 0;
+  const cache = new Map();
+  const frames = new Map();
+  const preference = new EventTarget();
+  preference.matches = false;
+  const match = () => preference;
+  const listeners = new Set();
+
+  function watch(target, type) {
+    const add = target.addEventListener;
+    const remove = target.removeEventListener;
+    const registered = new Map();
+    replace(target, 'addEventListener', function (event, fn, options) {
+      if (event === type && !registered.has(fn)) {
+        const token = {};
+        registered.set(fn, token);
+        listeners.add(token);
+      }
+      add.call(this, event, fn, options);
+    });
+    replace(target, 'removeEventListener', function (event, fn, options) {
+      if (event === type) {
+        listeners.delete(registered.get(fn));
+        registered.delete(fn);
+      }
+      remove.call(this, event, fn, options);
+    });
+  }
+
+  function tick(ms) {
+    now += ms;
+    for (const [id, callback] of [...frames]) {
+      if (frames.delete(id)) callback(now);
+    }
+  }
+
+  function hide(hidden) {
+    document.hidden = hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  function reduce(matches) {
+    preference.matches = matches;
+    preference.dispatchEvent(new Event('change'));
+  }
+
+  function exercise(Starfield) {
+    const make = (options = {}) => new Starfield(document.createElement('canvas'), {
+      starCount: 300, ...options,
+    });
+    const colors = [{ stop: 0, color: 'red' }, { stop: 1, color: 'blue' }];
+    const field = make({ autoStart: false, starCount: 'auto', background: { colors } });
+    colors[0].color = 'bad-color';
+    check(field.config.background.colors[0].color === 'red', 'constructor retained caller stop');
+    check(field.getStarCount() === 420, 'automatic count');
+    reduce(true);
+    check(!field.isRunning && !frames.size, 'unexpected auto-start');
+    field.updateConfig({ starCount: 600 });
+    check(field.getStarCount() === 600, 'requested count');
+    field.updateConfig({ maxStarCount: 200 });
+    check(field.getStarCount() === 200, 'cap');
+    field.updateConfig(Object.create({ starCount: -1 }));
+    field.updateConfig(Object.defineProperty({}, 'starCount', { value: -1 }));
+    check(field.getStarCount() === 200 && field.config.starCount === 600, 'unmerged count changed population');
+    field.updateConfig({ starCount: 200 });
+    check(field.getStarCount() === 200 && field.starCount === 200, 'explicit count drifted after ignored settings');
+    let paints = 0;
+    const render = field._render.bind(field);
+    field._render = () => { paints++; render(); };
+    const position = field.stars[0].z;
+    field.start();
+    field.start();
+    check(paints === 1 && field.isRunning && !frames.size, 'one static paint');
+    field.resize();
+    field.updateConfig({ starColors: { hue: 12 } });
+    check(paints === 3 && field.stars[0].z === position, 'static edits moved stars');
+    hide(true);
+    field.updateConfig({ background: false });
+    field.resize();
+    tick(30000);
+    check(paints === 3, 'hidden redraw');
+    hide(false);
+    check(paints === 4 && !frames.size, 'deferred redraw');
+    field.updateConfig({ background: {} });
+
+    function reject(patch) {
+      const config = field.config;
+      const stars = JSON.stringify(field.stars);
+      const pixels = field.canvas.toDataURL();
+      const scheduled = [...frames.keys()].join();
+      const active = [...listeners];
+      let threw = false;
+      try { field.updateConfig(patch); } catch { threw = true; }
+      check(threw && field.config === config && field.isRunning, 'patch accepted or playback changed');
+      check(JSON.stringify(field.stars) === stars && field.canvas.toDataURL() === pixels, 'patch changed image');
+      check(active.length === listeners.size && active.every(token => listeners.has(token)), 'listeners changed');
+      check([...frames.keys()].join() === scheduled, 'scheduling changed');
+    }
+    const invalid = { colors: [{ stop: 0, color: 'red' }, { stop: 1, color: 'bad-color' }] };
+    function rejectReusedColors(reducedMotion) {
+      colors[0].color = 'green';
+      field.updateConfig({ background: { colors } });
+      colors[0].color = 'bad-color';
+      colors[1] = { stop: 1, color: 'red' };
+      reject({ reducedMotion, background: { colors } });
+      const live = field.config.background.colors;
+      check(live[0].color === 'green' && live[1].color === 'blue', 'caller changed live gradient');
+      colors[1].color = 'blue';
+    }
+    rejectReusedColors('never');
+    reject({ reducedMotion: 'never', autoStart: null });
+    reject({ reducedMotion: 'never', debug: 'false' });
+    reject({ reducedMotion: 'never', background: invalid });
+    reject({ starSize: { min: 3 } });
+    reject({ reducedMotion: 'sometimes' });
+    reject({ targetFPS: NaN });
+    reject({ targetFPS: 14 });
+    reject({ targetFPS: 241 });
+    const staticPaints = paints;
+    tick(50);
+    check(paints === staticPaints && !frames.size, 'static callback');
+    reduce(false);
+    rejectReusedColors('always');
+    reject({ reducedMotion: 'always', autoStart: null });
+    reject({ reducedMotion: 'always', debug: 'false' });
+    reject({ reducedMotion: 'always', background: invalid });
+    const prior = paints;
+    tick(20);
+    check(paints === prior + 1 && frames.size === 1, 'animated callback lost');
+    const other = make({ reducedMotion: 'never' });
+    for (let i = 0; i < 3; i++) {
+      reduce(true);
+      check(frames.size === 1, 'forced motion interrupted');
+      reduce(false);
+      check(frames.size === 2, 'missing or duplicate loop');
+    }
+    other.destroy();
+    field.updateConfig({ reducedMotion: 'always' });
+    reduce(false);
+    check(!frames.size, 'forced static ignored');
+    field.updateConfig({ reducedMotion: 'system' });
+    check(frames.size === 1, 'did not reconnect system listener');
+    const stale = frames.get(field.animationId);
+    hide(true);
+    hide(false);
+    const resumedId = field.animationId;
+    const resumedPaints = paints;
+    stale(now);
+    check(paints === resumedPaints && field.animationId === resumedId, 'stale callback repainted after resume');
+    check(frames.size === 1 && frames.has(resumedId), 'stale callback changed the resumed loop');
+    hide(true);
+    field.stop();
+    hide(false);
+    reduce(true);
+    reduce(false);
+    check(!field.isRunning && !frames.size, 'stop lost during suspension');
+    hide(true);
+    field.start();
+    check(field.isRunning && !frames.size, 'started hidden loop');
+    hide(false);
+    field.start();
+    check(frames.size === 1, 'duplicate loop');
+    const pending = [...frames.values()][0];
+    field.destroy();
+    pending(now);
+    reduce(true);
+    window.dispatchEvent(new Event('resize'));
+    check(!frames.size && !listeners.size && !field.getStarCount(), 'destroy leaked work');
+    window.matchMedia = undefined;
+    const fallback = make();
+    check(frames.size === 1, 'missing preference fallback');
+    fallback.updateConfig({ reducedMotion: 'always' });
+    check(!frames.size, 'missing forced static fallback');
+    fallback.destroy();
+    window.matchMedia = match;
+    reduce(false);
+  }
+
+  function reusedHue(Starfield, viaUpdate) {
+    const hue = [100, 180];
+    const field = new Starfield(document.createElement('canvas'), {
+      starCount: 500, starColors: { hue: viaUpdate ? 10 : hue },
+    });
+    if (viaUpdate) field.updateConfig({ starColors: { hue } });
+    const config = field.config;
+    const pending = field.animationId;
+    hue[0] = -1;
+    let rejected = false;
+    try {
+      field.updateConfig({ starColors: { hue }, reducedMotion: 'always' });
+    } catch {
+      rejected = true;
+    }
+    check(rejected && field.config === config && frames.has(pending), 'invalid hue changed playback');
+    check(config.starColors.hue[0] === 100 && config.starColors.hue[1] === 180, 'caller changed live hue');
+
+    // At 20 FPS calibration must commit a smaller population and schedule another frame.
+    for (let i = 0; i < 20; i++) tick(50);
+    check(field.getStarCount() < 500 && frames.size === 1, 'hue rejection interrupted calibration');
+    const next = field.animationId;
+    tick(50);
+    check(field.isRunning && field.animationId !== next && frames.has(field.animationId), 'animation stalled');
+    field.destroy();
+  }
+
+  function continuousLimits(Starfield, sparse) {
+    const field = new Starfield(document.createElement('canvas'), { starCount: 500 });
+    field._render = () => {};
+    for (let i = 0; i < 65; i++) tick(16);
+    const stats = field.performanceStats;
+    check(stats.initialCalibrationComplete, 'expected continuous optimization');
+    // Prime a low FPS so stale data would trigger an adjustment without the guard.
+    for (let i = 0; i < 40; i++) tick(50);
+    check(stats.measuredFPS < 0.85 * stats.targetFPS, 'expected low FPS');
+    hide(true);
+    stats.lastOptimizationTime = field._activeTime - stats.optimizationInterval;
+    hide(false);
+    const count = field.getStarCount();
+    if (sparse) {
+      for (let i = 0; i < 8; i++) tick(375);
+      check(stats.frameTimestamps.length === 9 && field.getStarCount() === count, 'used stale FPS');
+      tick(50);
+    } else {
+      for (let i = 0; i < 59; i++) tick(50);
+      tick(49);
+      check(field.getStarCount() === count, 'adjusted before three seconds');
+      tick(1);
+    }
+    check(field.getStarCount() < count, 'missed first eligible adjustment');
+    field.destroy();
+  }
+
+  function timing(Starfield, continuous) {
+    const field = new Starfield(document.createElement('canvas'), { starCount: 500 });
+    field._render = () => {};
+    for (let i = 0; i < 15; i++) tick(16);
+    if (continuous) {
+      // Complete initial calibration, then force a real continuous adjustment.
+      for (let i = 0; i < 50; i++) tick(16);
+      for (let i = 0; i < 300 && field.getStarCount() === 500; i++) tick(50);
+      check(field.getStarCount() < 500, 'continuous setup');
+      for (let i = 0; i < 200; i++) tick(20);
+    }
+    const count = field.getStarCount();
+    const fps = field.getCurrentFPS();
+    const cached = writes;
+    Object.assign(field.stars[0], { x: 5, y: 5, z: 500 });
+    // A star outside the viewport must wait for active time before recycling.
+    Object.assign(field.stars[1], { x: 10000, y: 5, z: 500 });
+    const starsBeforeHide = JSON.stringify(field.stars);
+    field.exitingTrails.push({ lifetime: 30, age: 0 });
+    // Naturally exiting stars may already have trails of different ages.
+    const trailAges = field.exitingTrails.map(trail => trail.age);
+    check(count === field.stars.length, 'count included detached trails');
+    hide(true);
+    tick(30000);
+    check(!frames.size && writes === cached, 'hidden work');
+    hide(false);
+    check(JSON.stringify(field.stars) === starsBeforeHide, 'resume recycled stars without elapsed time');
+    check(field.stars[0].z === 500 && field.exitingTrails.length === trailAges.length &&
+      field.exitingTrails.every((trail, i) => trail.age === trailAges[i]), 'hidden time advanced');
+    // Count samples, including a synchronous paint on resume if present.
+    let samples = field.performanceStats.frameTimestamps.length;
+    check(samples <= 1 && field.getCurrentFPS() === fps, 'stale window');
+    const eligible = continuous ? 6000 : 1000;
+    for (let elapsed = 50; elapsed < eligible; elapsed += 50) {
+      tick(50);
+      samples++;
+      if (samples <= 10) check(field.getCurrentFPS() === (samples < 10 ? fps : 20), 'fresh FPS');
+      check(field.getStarCount() === count && writes === cached, 'premature adjustment');
+    }
+    tick(50);
+    if (field.getStarCount() === count) tick(50);
+    check(field.getStarCount() < count, 'optimizer failed to resume');
+    field.destroy();
+  }
+
+  function autoDensity(Starfield) {
+    const make = options => {
+      const field = new Starfield(document.createElement('canvas'), options);
+      field._render = () => {};
+      field._update = () => {};
+      return field;
+    };
+    const run = (hz, seconds) => {
+      for (let i = 0; i < hz * seconds; i++) tick(1000 / hz);
+    };
+    const key = Starfield.STORAGE_KEY;
+    const field = make({ starCount: 'auto', maxStarCount: 5000 });
+    const before = writes;
+    run(60, 0.85);
+    check(field.getStarCount() === 840 && field.config.starCount === 'auto' && writes === before,
+      '60 Hz did not probe spare capacity');
+    hide(true);
+    tick(30000);
+    hide(false);
+    run(60, 0.6);
+    check(field.getStarCount() === 840 && writes === before, 'trial used hidden time');
+    run(60, 2.7);
+    check(field.getStarCount() === 5000 && cache.get(key) === '5000', 'failed to reach and verify cap in five seconds');
+    const reload = make({ starCount: 'auto', autoStart: false });
+    check(reload.getStarCount() === 5000, 'reload missed verified cache');
+    reload.destroy();
+    cache.set(key, '420');
+    field.updateConfig({ starCount: 'auto' });
+    run(60, 0.8);
+    for (let i = 0; i < 15 && field.getStarCount() > 420; i++) tick(1000 / 30);
+    check(field.getStarCount() === 420 && cache.get(key) === '420', 'overload rollback failed');
+    run(60, 0.85);
+    check(field.getStarCount() === 630, 'probe did not split good and bad counts');
+    field.updateConfig({ glow: 1 });
+    check(field.getStarCount() === 420 && !field.performanceStats.trial, 'edit kept stale comparison');
+    run(60, 1.4);
+    field.resize();
+    run(30, 0.25);
+    check(field.getStarCount() === 420 && cache.get(key) === '420', 'resize accepted stale trial');
+    field.updateConfig({ starCount: 250 });
+    run(60, 7);
+    check(field.getStarCount() === 250 && !field.performanceStats.trial, 'manual request inherited probe');
+    field.updateConfig({ starCount: 'auto', targetFPS: 120, deviceDetection: { mobile: 420, desktop: 420 } });
+    run(60, 0.85);
+    check(field.getStarCount() < 420, 'high target did not try reducing load');
+    run(60, 4);
+    check(field.getStarCount() === 420 && !cache.has(key + ':120'), 'unreachable target drained population');
+    run(60, 20);
+    check(field.getStarCount() === 420, 'failed decrease retried too early');
+    field.updateConfig({ targetFPS: 30, maxStarCount: 500 });
+    run(30, 2);
+    check(field.getStarCount() === 500 && cache.get(key + ':30') === '500' && cache.get(key) === '250',
+      'custom target or cache isolation failed');
+    field.updateConfig({ maxStarCount: 300 });
+    check(field.getStarCount() === 300 && !field.performanceStats.trial, 'live cap ignored');
+    field.destroy();
+
+    const small = make({ starCount: 1 });
+    const large = make({ starCount: 500 });
+    check(small.config.starSize !== large.config.starSize && small.config.starColors.hue !== large.config.starColors.hue,
+      'shared nested defaults');
+    run(20, 1);
+    const down = large.getStarCount();
+    run(60, 1.2);
+    check(large.getStarCount() === down && down < 500 && small.getStarCount() === 1,
+      'stale calibration sample or inflated minimum');
+    large.destroy();
+    small.destroy();
+    cache.clear();
+    cache.set(Starfield.LEGACY_STORAGE_KEY, '321');
+    const migrated = make({ autoStart: false });
+    check(migrated.getStarCount() === 321 && !cache.has(Starfield.LEGACY_STORAGE_KEY) &&
+      cache.get(key) === '321', 'legacy cache migration failed');
+    migrated.destroy();
+    const stored = window.localStorage;
+    const unavailable = () => { throw new Error('Storage disabled'); };
+    window.localStorage = { getItem: unavailable, setItem: unavailable };
+    const privateField = make({ deviceDetection: { mobile: 300, desktop: 300 }, maxStarCount: 600 });
+    run(60, 2);
+    check(privateField.getStarCount() === 600 && privateField.isRunning, 'storage failure stopped growth');
+    privateField.destroy();
+    window.localStorage = stored;
+    cache.set(key, '10000');
+    const dense = make({ maxStarCount: 50000 });
+    const peer = make({ maxStarCount: 10000 });
+    run(60, 0.85);
+    check(dense.getStarCount() === 14000 && peer.getStarCount() === 10000, 'dense trial or cap failed');
+    dense.destroy();
+    peer.destroy();
+    cache.set(key, '500');
+    const settled = make({ maxStarCount: 510 });
+    run(60, 0.8);
+    for (let i = 0; i < 15 && settled.getStarCount() > 500; i++) tick(1000 / 30);
+    run(60, 0.85);
+    check(settled.performanceStats.retryAt > settled._activeTime, 'growth cooldown missing');
+    run(10, 1.1);
+    check(settled.getStarCount() < 500, 'growth cooldown blocked overload recovery');
+    settled.destroy();
+    const recovering = make({ starCount: 500 });
+    run(60, 1.1);
+    run(20, 9);
+    run(60, 3.2);
+    check(recovering.getStarCount() === 500, 'numeric decision used old slow frames');
+    recovering.destroy();
+    for (const background of [false, undefined]) {
+      const canvas = document.createElement('canvas');
+      canvas.getContext = () => null;
+      let failed = false;
+      try { new Starfield(canvas, { background }); } catch { failed = true; }
+      check(failed && !listeners.size && !frames.size, 'unavailable context leaked');
+    }
+  }
+
+  try {
+    replace(window, 'innerWidth', 160);
+    replace(window, 'innerHeight', 100);
+    replace(window, 'matchMedia', match);
+    replace(document, 'hidden', false);
+    replace(performance, 'now', () => now);
+    replace(window, 'requestAnimationFrame', callback => {
+      frames.set(nextId, callback);
+      return nextId++;
+    });
+    replace(window, 'cancelAnimationFrame', id => frames.delete(id));
+    replace(window, 'localStorage', {
+      getItem: key => cache.get(key) ?? null,
+      setItem(key, value) { writes++; cache.set(key, value); },
+      removeItem: key => cache.delete(key),
+    });
+    watch(document, 'visibilitychange');
+    watch(window, 'resize');
+    watch(preference, 'change');
+    for (const Starfield of [Source, Built]) {
+      cache.clear();
+      cache.set(Starfield.STORAGE_KEY, '420');
+      exercise(Starfield);
+      autoDensity(Starfield);
+      reusedHue(Starfield, false);
+      reusedHue(Starfield, true);
+      timing(Starfield, false);
+      timing(Starfield, true);
+      continuousLimits(Starfield, false);
+      continuousLimits(Starfield, true);
+      for (const hz of [30, 60, 144]) {
+        const field = new Starfield(document.createElement('canvas'), { starCount: 1 });
+        Object.assign(field.stars[0], { x: 1, y: 1, z: 1000 });
+        for (let i = 0; i < hz; i++) tick(1000 / hz);
+        check(Math.abs(field.stars[0].z - 964) <= 36 / hz, 'frame-rate dependent motion');
+        field.destroy();
+      }
+      check(!listeners.size && !frames.size, 'unreleased resources');
+    }
+    result.textContent = 'Passed ' + assertions + ' lifecycle assertions across source and distribution.';
+  } catch (error) {
+    result.textContent = error.stack;
+    throw error;
+  } finally {
+    for (const restore of undo.reverse()) restore();
+  }
+</script>

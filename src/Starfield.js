@@ -19,8 +19,11 @@ export default class Starfield {
    */
   static defaults = {
     starCount: 'auto', // number or 'auto' for device detection
+    targetFPS: 60,
     maxStarCount: 10000, // maximum active stars
     speed: 0.6,
+    glow: 0,
+    cameraDrift: 0,
     focalLength: 300,
     starColors: {
       hue: [180, 260], // hue range [min, max]
@@ -40,6 +43,7 @@ export default class Starfield {
     },
     trailEffect: 0.3, // relative trail length (0-1)
     autoStart: true,
+    reducedMotion: 'system',
     debug: false, // enable console logging for calibration/optimization
     deviceDetection: {
       mobile: 200, // star count for mobile devices
@@ -68,28 +72,45 @@ export default class Starfield {
     }
 
     // Merge options with defaults
-    this.config = this._mergeDeep(Starfield.defaults, options);
+    if (!this._isObject(options)) throw new Error('Expected a configuration object');
+    const { starColors, starSize, deviceDetection } = Starfield.defaults;
+    this.config = this._mergeDeep({
+      ...Starfield.defaults, starSize: { ...starSize }, deviceDetection: { ...deviceDetection },
+      starColors: { ...starColors, hue: [...starColors.hue] },
+    }, options);
 
     // Validate configuration
+    this.ctx = this.canvas.getContext('2d');
+    if (!this.ctx) throw new Error('Canvas 2D context unavailable');
     this._validateConfig(this.config);
 
     // Initialize state
-    this.ctx = this.canvas.getContext('2d');
     this.stars = [];
     this.exitingTrails = [];
     this.animationId = null;
     this.isRunning = false;
+    this._destroyed = false;
+    this._activeTime = 0;
+    this._halos = null;
+    this._offsetX = 0;
+    this._offsetY = 0;
+    this._motionQuery = null;
+    this._onPlaybackChange = () => this._syncPlayback();
     this.backgroundGradient = null; // Cached gradient object
     this.lastFrameTime = null; // For delta time calculation
 
     // Performance tracking for auto-optimization
-    const targetFPS = 60;
+    const { targetFPS } = this.config;
     const continuousOptimizationDuration = 3000;
     this.performanceStats = {
       frameTimestamps: [],
       calibrationStartTime: null,
       initialCalibrationComplete: false,
       targetFPS,
+      trial: null,
+      retryAt: 0,
+      reduceAt: 0,
+      upper: null,
       currentFPS: 0,
       measuredFPS: 0,
       // Rolling window sized to cover the longest measurement window plus headroom.
@@ -113,9 +134,11 @@ export default class Starfield {
     }
 
     // Set up canvas and resize handler
-    this._setupCanvas();
+    this.resize();
     this._boundResize = () => this.resize();
     window.addEventListener('resize', this._boundResize);
+    document.addEventListener('visibilitychange', this._onPlaybackChange);
+    this._watchMotion();
 
     if (!Starfield._versionLogged) {
       console.log(`Starfield v${VERSION} - ${REPO_URL}`);
@@ -134,21 +157,13 @@ export default class Starfield {
    */
   _mergeDeep(target, source) {
     const output = { ...target };
-    if (this._isObject(target) && this._isObject(source)) {
-      Object.keys(source).forEach((key) => {
-        // Handle explicit false/null to allow overriding defaults
-        if (source[key] === false || source[key] === null) {
-          output[key] = source[key];
-        } else if (this._isObject(source[key])) {
-          if (!(key in target)) {
-            Object.assign(output, { [key]: source[key] });
-          } else {
-            output[key] = this._mergeDeep(target[key], source[key]);
-          }
-        } else {
-          Object.assign(output, { [key]: source[key] });
-        }
-      });
+    for (const [key, value] of Object.entries(source)) {
+      if (value === undefined || !Object.prototype.hasOwnProperty.call(target, key)) continue;
+      if (this._isObject(value) && this._isObject(target[key])) {
+        output[key] = this._mergeDeep(target[key], value);
+      } else {
+        output[key] = key === 'hue' && Array.isArray(value) ? [...value] : value;
+      }
     }
     return output;
   }
@@ -165,12 +180,26 @@ export default class Starfield {
    * Validate configuration values
    * @private
    */
-  _validateConfig(config) {
+  _validateConfig(config, checkColors = true) {
+    if (!['system', 'always', 'never'].includes(config.reducedMotion)) {
+      throw new Error("reducedMotion must be 'system', 'always' or 'never'");
+    }
+
+    for (const key of ['autoStart', 'debug']) {
+      if (typeof config[key] !== 'boolean') throw new Error(`${key} must be a boolean`);
+    }
+
+    for (const key of ['starSize', 'starColors', 'deviceDetection']) {
+      if (!this._isObject(config[key])) throw new Error(`${key} must be an object`);
+    }
     const validate = (value, min, max, name) => {
       if (typeof value !== 'number' || !isFinite(value) || value < min || value > max) {
         throw new Error(`Invalid ${name}: must be a finite number between ${min} and ${max} (got ${value})`);
       }
     };
+
+    for (const key of ['glow', 'cameraDrift']) validate(config[key], 0, 1, key);
+    validate(config.targetFPS, 15, 240, 'targetFPS');
 
     if (config.speed !== undefined) {
       validate(config.speed, 0.01, 10, 'speed');
@@ -246,6 +275,15 @@ export default class Starfield {
         if (!Array.isArray(config.background.colors) || config.background.colors.length < 2) {
           throw new Error('background.colors must be an array with at least 2 color stops');
         }
+        // Keep caller-owned stops and shared defaults separate from live settings.
+        if (checkColors) {
+          const colors = Array.from(config.background.colors, cs =>
+            this._isObject(cs) ? { stop: cs.stop, color: cs.color } : cs
+          );
+          config.background = { ...config.background, colors };
+        }
+        // Use the same color parser as the real gradient before committing a patch.
+        const probe = checkColors ? this.ctx.createLinearGradient(0, 0, 1, 0) : null;
         config.background.colors.forEach((cs, i) => {
           if (!this._isObject(cs)) {
             throw new Error(`background.colors[${i}] must be an object with { stop, color }`);
@@ -256,17 +294,10 @@ export default class Starfield {
           if (typeof cs.color !== 'string') {
             throw new Error(`background.colors[${i}].color must be a string`);
           }
+          if (probe) probe.addColorStop(cs.stop, cs.color);
         });
       }
     }
-  }
-
-  /**
-   * Setup canvas with background gradient if configured
-   * @private
-   */
-  _setupCanvas() {
-    this.resize();
   }
 
   /**
@@ -312,6 +343,28 @@ export default class Starfield {
     return Math.floor(Math.min(requested, this.config.maxStarCount));
   }
 
+  /** Change population without rewriting the caller's requested count. @private */
+  _setCount(requested) {
+    this.starCount = this._resolveStarCount(requested);
+    if (this.stars.length > this.starCount) this.stars.length = this.starCount;
+    while (this.stars.length < this.starCount) this.stars.push(this._createStar());
+  }
+
+  /** @private */
+  _storageKey() {
+    return this.config.targetFPS === 60 ? Starfield.STORAGE_KEY :
+      Starfield.STORAGE_KEY + ':' + this.config.targetFPS;
+  }
+
+  /** @private */
+  _saveCount() {
+    try {
+      localStorage.setItem(this._storageKey(), String(this.starCount));
+    } catch {
+      // Storage is optional.
+    }
+  }
+
   /**
    * Detect device capability and return appropriate star count
    * @private
@@ -320,10 +373,10 @@ export default class Starfield {
     // Check for previously calibrated value
     try {
       // Try new namespaced key first
-      let cached = localStorage.getItem(Starfield.STORAGE_KEY);
+      let cached = localStorage.getItem(this._storageKey());
 
       // Fall back to legacy key for migration
-      if (!cached) {
+      if (!cached && this.config.targetFPS === 60) {
         cached = localStorage.getItem(Starfield.LEGACY_STORAGE_KEY);
         if (cached) {
           // Migrate to new key
@@ -357,13 +410,17 @@ export default class Starfield {
    */
   resize() {
     this.exitingTrails.length = 0;
+    this._previousPose = null;
+    this._restartSearch();
     this.canvas.width = window.innerWidth;
     this.canvas.height = window.innerHeight;
     this.centerX = this.canvas.width / 2;
     this.centerY = this.canvas.height / 2;
+    this._updateCamera();
     // Invalidate cached gradient since canvas size changed
     // Next _drawBackgroundGradient() call will recreate with new dimensions
     this.backgroundGradient = null;
+    if (this.isRunning && !document.hidden && this._isStatic()) this._render();
   }
 
   /**
@@ -399,13 +456,29 @@ export default class Starfield {
    * Project 3D coordinates to 2D canvas space
    * @private
    */
-  _project(x, y, z) {
+  _project(x, y, z, offsetX = this._offsetX, offsetY = this._offsetY) {
     const scale = this.config.focalLength / (this.config.focalLength + z);
+    // Lateral camera movement diminishes with distance. Cap it near the lens.
+    const parallax = Math.min(1, scale);
     return {
-      x: this.centerX + x * scale,
-      y: this.centerY + y * scale,
+      x: this.centerX + offsetX * parallax + x * scale,
+      y: this.centerY + offsetY * parallax + y * scale,
       scale: scale,
     };
+  }
+
+  /** Invert the two projection regions at the padded screen edge. @private */
+  _edgeRatio(position, offset, bound) {
+    const far = Math.abs(position + offset);
+    if (far >= bound) return far / bound;
+    return Math.abs(position) / (bound - Math.sign(position) * offset);
+  }
+
+  /** @private */
+  _updateCamera() {
+    const radius = this._isStatic() ? 0 : this.config.cameraDrift * Math.min(this.centerX, this.centerY) * 0.1;
+    this._offsetX = radius ? Math.sin(this._activeTime * 0.00029) * radius * 0.8 : 0;
+    this._offsetY = radius ? Math.sin(this._activeTime * 0.00043) * radius * 0.6 : 0;
   }
 
   /**
@@ -414,6 +487,11 @@ export default class Starfield {
    * @param {number} deltaTime - Time elapsed since last frame in milliseconds
    */
   _update(deltaTime) {
+    const oldX = this._previousPose?.x ?? this._offsetX;
+    const oldY = this._previousPose?.y ?? this._offsetY;
+    const oldGlow = this._previousPose?.glow ?? this.config.glow;
+    this._previousPose = null;
+    this._updateCamera();
     const { speed, focalLength, trailEffect } = this.config;
     const steps = deltaTime * 60 / 1000;
     const distance = speed * steps;
@@ -433,17 +511,30 @@ export default class Starfield {
 
       // Solve for the depth where the entire disc has passed either edge.
       // The projection denominator is focalLength + z, so z=0 is still visible.
-      const margin = 2 * star.baseSize;
+      const margin = 2 * star.baseSize * (this.config.glow ? 6 : 1);
       const exitZ = focalLength * (Math.max(
-        Math.abs(star.x) / (this.centerX + margin),
-        Math.abs(star.y) / (this.centerY + margin)
+        this._edgeRatio(star.x, this._offsetX, this.centerX + margin),
+        this._edgeRatio(star.y, this._offsetY, this.centerY + margin)
       ) - 1);
       if (star.z > exitZ) continue;
 
-      // Account for the part of this frame already spent outside the viewport.
-      const age = (exitZ - star.z) / speed;
-      if (previousZ > exitZ && age < lifetime && exitZ > -focalLength) {
-        this.exitingTrails.push({ ...star, z: exitZ, age, lifetime, speed });
+      // Interpolate the signed distance to the edge, including camera travel.
+      const oldMargin = 2 * star.baseSize * (oldGlow ? 6 : 1);
+      const oldExit = oldX === this._offsetX && oldY === this._offsetY && oldMargin === margin ? exitZ :
+        focalLength * (Math.max(
+          this._edgeRatio(star.x, oldX, this.centerX + oldMargin),
+          this._edgeRatio(star.y, oldY, this.centerY + oldMargin)
+        ) - 1);
+      if (previousZ > oldExit && lifetime > 0) {
+        const outside = exitZ - star.z;
+        const fraction = outside / (previousZ - oldExit + outside);
+        const age = fraction * steps;
+        const z = oldExit === exitZ ? exitZ : star.z + fraction * distance;
+        if (age < lifetime && z > -focalLength) {
+          this.exitingTrails.push({ ...star, z, age, lifetime, speed,
+            offsetX: this._offsetX + fraction * (oldX - this._offsetX),
+            offsetY: this._offsetY + fraction * (oldY - this._offsetY) });
+        }
       }
       this._resetStar(star);
     }
@@ -457,6 +548,30 @@ export default class Starfield {
     return 30 * strength / (10 - 9 * strength);
   }
 
+  /** Draw a soft halo from at most 36 tinted sprites per instance. @private */
+  _drawHalo(hue, x, y, radius, alpha) {
+    if (!this._halos) this._halos = new Map();
+    const tint = Math.round(hue / 10) * 10 % 360;
+    let sprite = this._halos.get(tint);
+    if (!sprite) {
+      sprite = document.createElement('canvas');
+      sprite.width = sprite.height = 48;
+      const ctx = sprite.getContext('2d', { willReadFrequently: true });
+      const gradient = ctx.createRadialGradient(24, 24, 0, 24, 24, 24);
+      const color = `${tint}, ${this.config.starColors.saturation}%, 80%`;
+      gradient.addColorStop(0, `hsla(${color}, 1)`);
+      gradient.addColorStop(0.4, `hsla(${color}, .35)`);
+      gradient.addColorStop(1, `hsla(${color}, 0)`);
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 48, 48);
+      this._halos.set(tint, sprite);
+    }
+    const previous = this.ctx.globalAlpha;
+    this.ctx.globalAlpha = previous * alpha;
+    this.ctx.drawImage(sprite, x - radius, y - radius, radius * 2, radius * 2);
+    this.ctx.globalAlpha = previous;
+  }
+
   /**
    * Draw a projected star or the remaining segment of an exiting trail.
    * @private
@@ -464,7 +579,9 @@ export default class Starfield {
   _drawStar(star, trailDepth, opacity = 1, trailOnly = false) {
     const { focalLength, starColors } = this.config;
     const ctx = this.ctx;
-    const p = this._project(star.x, star.y, star.z);
+    const offsetX = trailOnly ? star.offsetX : this._offsetX;
+    const offsetY = trailOnly ? star.offsetY : this._offsetY;
+    const p = this._project(star.x, star.y, star.z, offsetX, offsetY);
     if (!Number.isFinite(p.scale) || p.scale <= 0) return;
 
     // Limit growth near the camera without limiting outward motion.
@@ -473,12 +590,11 @@ export default class Starfield {
     const color = `hsla(${star.hue}, ${starColors.saturation}%, ${starColors.lightness}%, ${brightness})`;
     const depth = Math.min(trailDepth, star.startZ - star.z);
     if (depth > 0) {
-      const fraction = depth / (focalLength + star.z + depth);
-      const dx = (p.x - this.centerX) * fraction;
-      const dy = (p.y - this.centerY) * fraction;
+      const tail = this._project(star.x, star.y, star.z + depth, offsetX, offsetY);
+      const dx = p.x - tail.x;
+      const dy = p.y - tail.y;
       if (dx * dx + dy * dy > size * size) {
-        const x = p.x - dx;
-        const y = p.y - dy;
+        const { x, y } = tail;
         const fade = ctx.createLinearGradient(x, y, p.x, p.y);
         fade.addColorStop(0, 'transparent');
         fade.addColorStop(1, color);
@@ -492,6 +608,7 @@ export default class Starfield {
     }
 
     if (trailOnly) return;
+    if (this.config.glow) this._drawHalo(star.hue, p.x, p.y, size * 6, brightness * this.config.glow);
     ctx.fillStyle = color;
     ctx.beginPath();
     ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
@@ -520,12 +637,14 @@ export default class Starfield {
    * @private
    */
   _animate() {
-    if (!this.isRunning) return;
+    if (!this.isRunning || document.hidden || this._isStatic()) return;
 
     // Track frame timestamp for FPS measurement and delta time
-    const now = performance.now();
-    const deltaTime = this.lastFrameTime ? now - this.lastFrameTime : 1000 / 60;
-    this.lastFrameTime = now;
+    const timestamp = performance.now();
+    const deltaTime = this.lastFrameTime === null ? 0 : timestamp - this.lastFrameTime;
+    this.lastFrameTime = timestamp;
+    this._activeTime += deltaTime;
+    const now = this._activeTime;
 
     this.performanceStats.frameTimestamps.push(now);
 
@@ -542,16 +661,93 @@ export default class Starfield {
     }
 
     // Start calibration timer on first frame
-    if (!this.performanceStats.calibrationStartTime) {
+    if (this.performanceStats.calibrationStartTime === null) {
       this.performanceStats.calibrationStartTime = now;
     }
 
     // Run optimization (both initial calibration and continuous optimization)
     this._runOptimization(now);
 
-    this._update(deltaTime);
+    // Even a zero-distance update would recycle stars outside the viewport.
+    if (deltaTime > 0) this._update(deltaTime);
     this._render();
-    this.animationId = requestAnimationFrame(() => this._animate());
+    const id = requestAnimationFrame(() => {
+      if (this.animationId === id) this._animate();
+    });
+    this.animationId = id;
+  }
+
+  /** Discard mixed-workload measurements while retaining the last displayed FPS. @private */
+  _resetSamples() {
+    this.performanceStats.frameTimestamps.length = 0;
+    this.performanceStats.calibrationStartTime = null;
+  }
+
+  /** A change in rendering cost invalidates both sides of the comparison. @private */
+  _restartSearch() {
+    const stats = this.performanceStats;
+    if (stats.trial) this._setCount(stats.trial.count);
+    stats.trial = null;
+    stats.upper = null;
+    stats.retryAt = 0;
+    stats.reduceAt = 0;
+    stats.savedCount = null;
+    this._resetSamples();
+    if (this.lastFrameTime !== null) stats.calibrationStartTime = this._activeTime;
+  }
+
+  /** Grow quickly with bounded steps, then bisect good and bad counts. @private */
+  _optimizeAuto(now) {
+    const stats = this.performanceStats;
+    const trial = stats.trial;
+    const fps = stats.measuredFPS;
+    const ratio = fps / stats.targetFPS;
+    const elapsed = now - stats.calibrationStartTime;
+    const growing = trial && this.starCount > trial.count;
+    // Abort a clearly overloaded trial early. Allow ordinary frame jitter to settle.
+    const windowMs = growing && ratio < 0.8 ? 250 : 750;
+    if (elapsed < windowMs || stats.frameTimestamps.length < 10) return;
+    this._resetSamples();
+
+    if (trial) {
+      stats.trial = null;
+      const failed = ratio < 0.95 && (growing || fps <= trial.fps * 1.03);
+      if (failed) {
+        if (growing) stats.upper = this.starCount;
+        else {
+          stats.upper = null;
+          stats.reduceAt = now + 30000;
+        }
+        this._setCount(trial.count);
+        if (this.config.debug) console.log('Restored count', trial.count);
+        // Verify recovery at the last good count before another increase.
+        return;
+      }
+    }
+
+    const count = this.starCount;
+    const cap = Math.floor(this.config.maxStarCount);
+    let next = count;
+    if (ratio < 0.95 && count > 100 && now >= stats.reduceAt) {
+      stats.upper = count;
+      next = Math.max(100, Math.floor(count * (ratio < 0.85 ? 0.5 : 0.9)));
+    } else if (ratio >= 0.97 && count < cap && now >= stats.retryAt) {
+      if (stats.upper === null) next = Math.min(cap, count + Math.min(count, 4000));
+      else if (stats.upper - count > Math.max(1, count * 0.05)) {
+        next = Math.floor((count + stats.upper) / 2);
+      } else {
+        stats.retryAt = now + 30000;
+        stats.upper = null;
+      }
+    }
+    if (next !== count) {
+      stats.trial = { count, fps };
+      this._setCount(next);
+      if (this.config.debug) console.log('Testing count', next, 'at', fps.toFixed(1), 'FPS');
+    } else if (ratio >= 0.95 && stats.savedCount !== count && count >= 100) {
+      this._saveCount();
+      stats.savedCount = count;
+    }
   }
 
   /**
@@ -559,173 +755,104 @@ export default class Starfield {
    * @private
    */
   _runOptimization(now) {
+    if (this.config.starCount === 'auto') return this._optimizeAuto(now);
     const stats = this.performanceStats;
-    const isInitialPhase = !stats.initialCalibrationComplete;
+    const initial = !stats.initialCalibrationComplete;
+    const windowMs = initial ? stats.initialCalibrationDuration : stats.continuousOptimizationDuration;
+    if (now - stats.calibrationStartTime < windowMs || stats.frameTimestamps.length < 10) return;
+    // Keep only the boundary timestamp so the next window starts at this frame.
+    stats.frameTimestamps.length = 1;
+    stats.frameTimestamps[0] = now;
+    stats.calibrationStartTime = now;
+    if (!initial && now - stats.lastOptimizationTime < stats.optimizationInterval) return;
 
-    // Determine measurement duration based on phase
-    const measurementDuration = isInitialPhase
-      ? stats.initialCalibrationDuration
-      : stats.continuousOptimizationDuration;
+    const count = this.starCount;
+    const limit = Math.floor(this.config.maxStarCount);
+    const ratio = stats.measuredFPS / stats.targetFPS;
+    const floor = Math.min(count, 100);
+    let next;
+    if (initial) {
+      const stable = ratio >= 0.9 && ratio <= 1.5;
+      if (stable || stats.initialCalibrationAttempts >= stats.maxInitialCalibrationAttempts ||
+          (ratio > 1.5 && count === limit) || (ratio < 0.9 && count === floor)) {
+        stats.initialCalibrationComplete = true;
+        stats.lastOptimizationTime = now;
+        this._saveCount();
+        return;
+      }
+      stats.initialCalibrationAttempts++;
+      next = Math.round(count * ratio * (0.75 + Math.min(ratio, 4) / 20));
+    } else {
+      if (ratio >= 0.85 && ratio <= 1.3) return;
+      const change = Math.round(count * 0.2);
+      next = Math.max(count - change, Math.min(count + change, Math.round(count * ratio * 0.9)));
+    }
+    next = Math.max(floor, Math.min(limit, next));
+    if (next === count || (!initial && Math.abs(next - count) < count * 0.05)) return;
+    if (this.config.debug) console.log('Adjusting stars', count, '→', next, 'at', stats.currentFPS, 'FPS');
+    this._setCount(next);
+    this._resetSamples();
+    if (!initial) {
+      stats.lastOptimizationTime = now;
+      this._saveCount();
+    }
+  }
 
-    const elapsed = now - stats.calibrationStartTime;
+  /**
+   * Subscribe only while the system owns the motion preference.
+   * @private
+   */
+  _watchMotion() {
+    if (this._motionQuery) {
+      if (this._motionQuery.removeEventListener) {
+        this._motionQuery.removeEventListener('change', this._onPlaybackChange);
+      } else {
+        this._motionQuery.removeListener(this._onPlaybackChange);
+      }
+      this._motionQuery = null;
+    }
+    if (!this._destroyed && this.config.reducedMotion === 'system' &&
+        typeof window.matchMedia === 'function') {
+      this._motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (this._motionQuery.addEventListener) {
+        this._motionQuery.addEventListener('change', this._onPlaybackChange);
+      } else {
+        this._motionQuery.addListener(this._onPlaybackChange);
+      }
+    }
+  }
 
-    // Wait for measurement period to complete
-    if (elapsed < measurementDuration) {
+  /** @private */
+  _isStatic() {
+    return this.config.reducedMotion === 'always' || this._motionQuery?.matches === true;
+  }
+
+  /**
+   * Reconcile playback intent with visibility and motion preferences.
+   * Preserve the last FPS and active-time cooldown across suspensions.
+   * @private
+   */
+  _syncPlayback() {
+    this._updateCamera();
+    const visible = this.isRunning && !document.hidden;
+    if (visible && !this._isStatic()) {
+      if (this.animationId === null) this._animate();
       return;
     }
-
-    // For continuous optimization, enforce minimum interval between adjustments
-    if (!isInitialPhase) {
-      if (stats.lastOptimizationTime && (now - stats.lastOptimizationTime) < stats.optimizationInterval) {
-        // Reset timer for next measurement window
-        stats.calibrationStartTime = now;
-        return;
-      }
-    }
-
-    if (stats.frameTimestamps.length < 10) return;
-
-    const measuredFPS = stats.measuredFPS;
-    const targetFPS = stats.targetFPS;
-    const fpsRatio = measuredFPS / targetFPS;
-    const maxStars = Math.floor(this.config.maxStarCount);
-
-    if (isInitialPhase) {
-      // INITIAL CALIBRATION (aggressive)
-
-      // Check if we've reached max attempts or are within acceptable range
-      const isWithinRange = fpsRatio >= 0.9 && fpsRatio <= 1.5;
-      const maxAttemptsReached = stats.initialCalibrationAttempts >= stats.maxInitialCalibrationAttempts;
-
-      if (isWithinRange || maxAttemptsReached) {
-        // Mark initial calibration complete
-        stats.initialCalibrationComplete = true;
-        stats.lastOptimizationTime = now;
-
-        if (this.config.debug) {
-          if (maxAttemptsReached && !isWithinRange) {
-            console.log(
-              `Initial calibration: Max attempts reached (${stats.maxInitialCalibrationAttempts}). Final: ${measuredFPS.toFixed(1)} FPS with ${this.starCount} stars. Switching to continuous optimization.`
-            );
-          } else {
-            console.log(
-              `Initial calibration complete: ${measuredFPS.toFixed(1)} FPS, ${this.starCount} stars. Continuous optimization active.`
-            );
-          }
-        }
-
-        // Store final value in localStorage for future sessions
-        try {
-          localStorage.setItem(Starfield.STORAGE_KEY, this.starCount.toString());
-        } catch (e) {
-          // localStorage not available
-        }
-
-        // Reset timer for continuous optimization
-        stats.calibrationStartTime = now;
-        return;
-      }
-
-      // Continue initial calibration - adjust star count
-      stats.initialCalibrationAttempts++;
-
-      // Dynamic multiplier: more aggressive when further from target
-      // Formula: 0.75 + (min(fpsRatio, 4) / 20)
-      // Results: 1.5x→0.825, 2x→0.85, 3x→0.90, 4x+→0.95
-      const aggressiveness = 0.75 + (Math.min(fpsRatio, 4) / 20);
-      const newStarCount = Math.round(this.starCount * (fpsRatio * aggressiveness));
-      const clampedCount = Math.max(100, Math.min(maxStars, newStarCount));
-
-      // Check if we've hit max stars and can't increase further
-      if (clampedCount === maxStars && this.starCount === maxStars && fpsRatio > 1.5) {
-        stats.initialCalibrationComplete = true;
-        stats.lastOptimizationTime = now;
-        if (this.config.debug) {
-          console.log(
-            `Initial calibration complete: Max star count reached (${maxStars}), ${measuredFPS.toFixed(1)} FPS. Continuous optimization active.`
-          );
-        }
-        try {
-          localStorage.setItem(Starfield.STORAGE_KEY, maxStars.toString());
-        } catch (e) {
-          // localStorage not available
-        }
-        stats.calibrationStartTime = now;
-        return;
-      }
-
-      if (this.config.debug) {
-        console.log(
-          `Initial calibration (${stats.initialCalibrationAttempts}/${stats.maxInitialCalibrationAttempts}): ${measuredFPS.toFixed(1)} FPS, adjusting ${this.starCount} → ${clampedCount} stars`
-        );
-      }
-
-      // Reset calibration timer for next measurement (keep timestamps for rolling window)
-      stats.calibrationStartTime = now;
-
-      // Apply the adjustment in the current frame.
-      this.updateConfig({ starCount: clampedCount });
-
-    } else {
-      // CONTINUOUS OPTIMIZATION (conservative)
-
-      // Wider acceptable range for continuous mode (51-78 FPS for 60 target)
-      const isWithinRange = fpsRatio >= 0.85 && fpsRatio <= 1.3;
-
-      if (isWithinRange) {
-        // Performance is acceptable, no adjustment needed
-        stats.calibrationStartTime = now;
-        return;
-      }
-
-      // Calculate adjustment with conservative multiplier
-      const conservativeMultiplier = 0.9;
-      let newStarCount = Math.round(this.starCount * (fpsRatio * conservativeMultiplier));
-
-      // Limit adjustment to ±20% per step to avoid oscillation
-      const maxChange = Math.round(this.starCount * 0.2);
-      const minStars = this.starCount - maxChange;
-      const maxStarsThisStep = this.starCount + maxChange;
-      newStarCount = Math.max(minStars, Math.min(maxStarsThisStep, newStarCount));
-
-      const clampedCount = Math.max(100, Math.min(maxStars, newStarCount));
-
-      // Skip if change is too small (< 5%)
-      const changePercent = Math.abs((clampedCount - this.starCount) / this.starCount);
-      if (changePercent < 0.05) {
-        stats.calibrationStartTime = now;
-        return;
-      }
-
-      if (this.config.debug) {
-        console.log(
-          `Continuous optimization: ${measuredFPS.toFixed(1)} FPS, adjusting ${this.starCount} → ${clampedCount} stars`
-        );
-      }
-
-      // Update timers
-      stats.calibrationStartTime = now;
-      stats.lastOptimizationTime = now;
-
-      // Store updated value
-      try {
-        localStorage.setItem(Starfield.STORAGE_KEY, clampedCount.toString());
-      } catch (e) {
-        // localStorage not available
-      }
-
-      // Apply adjustment
-      this.updateConfig({ starCount: clampedCount });
-    }
+    if (this.animationId !== null) cancelAnimationFrame(this.animationId);
+    this.animationId = null;
+    this.lastFrameTime = null;
+    this._resetSamples();
+    if (visible) this._render();
   }
 
   /**
    * Start the animation
    */
   start() {
-    if (this.isRunning) return;
+    if (this.isRunning || this._destroyed) return;
     this.isRunning = true;
-    this._animate();
+    this._syncPlayback();
   }
 
   /**
@@ -733,11 +860,7 @@ export default class Starfield {
    */
   stop() {
     this.isRunning = false;
-    if (this.animationId) {
-      cancelAnimationFrame(this.animationId);
-      this.animationId = null;
-    }
-    this.lastFrameTime = null; // Reset for clean restart
+    this._syncPlayback();
   }
 
   /**
@@ -746,28 +869,37 @@ export default class Starfield {
    * @param {Object} newConfig - New configuration options
    */
   updateConfig(newConfig) {
-    // Validate new config before merging
-    this._validateConfig(newConfig);
+    if (this._destroyed) return;
+    if (!this._isObject(newConfig)) throw new Error('Expected a configuration object');
 
+    // Use the same own enumerable settings for validation and side effects.
+    newConfig = { ...newConfig };
     // A disabled gradient has no settings to merge a partial patch into.
     const base = this.config.background === false && this._isObject(newConfig.background)
       ? { ...this.config, background: Starfield.defaults.background }
       : this.config;
-    this.config = this._mergeDeep(base, newConfig);
-
-    if (newConfig.starCount !== undefined || newConfig.maxStarCount !== undefined) {
-      const oldStarCount = this.starCount;
-      const requested = newConfig.starCount !== undefined ? newConfig.starCount : oldStarCount;
-      this.starCount = this._resolveStarCount(requested);
-
-      if (this.starCount > oldStarCount) {
-        const starsToAdd = this.starCount - oldStarCount;
-        for (let i = 0; i < starsToAdd; i++) {
-          this.stars.push(this._createStar());
-        }
-      } else if (this.starCount < oldStarCount) {
-        this.stars.splice(this.starCount);
+    const candidate = this._mergeDeep(base, newConfig);
+    this._validateConfig(candidate, newConfig.background?.colors !== undefined || this.config.background === false);
+    const motionChanged = candidate.reducedMotion !== this.config.reducedMotion;
+    if (candidate.cameraDrift !== this.config.cameraDrift || !!candidate.glow !== !!this.config.glow) {
+      if (!this._previousPose) {
+        this._previousPose = { x: this._offsetX, y: this._offsetY, glow: this.config.glow };
       }
+    }
+    this.config = candidate;
+    if (newConfig.cameraDrift !== undefined) this._updateCamera();
+    this._restartSearch();
+    if (!candidate.glow || newConfig.starColors) this._halos = null;
+
+    if (newConfig.starCount !== undefined || newConfig.maxStarCount !== undefined ||
+        newConfig.targetFPS !== undefined) {
+      const stats = this.performanceStats;
+      stats.targetFPS = candidate.targetFPS;
+      stats.maxFrameSamples = Math.ceil(3 * candidate.targetFPS) + 60;
+      stats.initialCalibrationComplete = false;
+      stats.initialCalibrationAttempts = 0;
+      stats.lastOptimizationTime = null;
+      this._setCount(newConfig.starCount === undefined ? this.starCount : candidate.starCount);
     }
 
     if (newConfig.starColors || newConfig.starSize) {
@@ -794,13 +926,20 @@ export default class Starfield {
     if (newConfig.background !== undefined) {
       this.backgroundGradient = null;
     }
+    if (motionChanged) this._watchMotion();
+    if (motionChanged || this._isStatic()) this._syncPlayback();
   }
 
   /**
    * Clean up and destroy the starfield instance
    */
   destroy() {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    this._halos = null;
     this.stop();
+    document.removeEventListener('visibilitychange', this._onPlaybackChange);
+    this._watchMotion();
     window.removeEventListener('resize', this._boundResize);
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.stars = [];
@@ -808,8 +947,16 @@ export default class Starfield {
   }
 
   /**
-   * Get current measured FPS from the rolling timestamp window
-   * @returns {number} Current FPS (0 if fewer than 10 frames collected)
+   * Get the current star population, excluding detached trails.
+   * @returns {number} Active stars, or zero after destruction
+   */
+  getStarCount() {
+    return this.stars.length;
+  }
+
+  /**
+   * Get current measured FPS from the rolling timestamp window.
+   * @returns {number} Last measured FPS, initially zero
    */
   getCurrentFPS() {
     return this.performanceStats.currentFPS;

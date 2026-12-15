@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - Unreleased
+
+### Added
+- Set `glow` and `cameraDrift` from 0 to 1. Both default to zero.
+- Choose a `targetFPS` from 15 to 240 and read the actual population with `getStarCount()`.
+- Explore seven editable previews, the complete settings panel and code export in the demo.
+
+### Changed
+- Automatic density now searches for a sustainable count even at the display refresh limit. Set `maxStarCount` to constrain growth. Numeric starting counts retain their separate calibration policy.
+- Playback follows system reduced motion by default. Choose `reducedMotion: 'always'` for a static field or `'never'` for animation. Hidden tabs suspend playback and calibration.
+- Invalid updates throw before changing live state. Supply booleans for `debug` and `autoStart`.
+
+### Fixed
+- Prevent stale measurements from reducing density after playback resumes or settings change.
+- Preserve visible streaks when a camera move or halo change takes a star past the edge.
+
 ## [2.2.0] - 2026-12-15
 
 ### Changed
@@ -161,6 +177,7 @@ const starfield = new Starfield('#canvas', {
 - TypeScript support with full type definitions
 - ES Module distribution
 
+[2.3.0]: https://github.com/TheodorStorm/starfield/compare/v2.2.0...HEAD
 [2.2.0]: https://github.com/TheodorStorm/starfield/compare/v2.1.0...v2.2.0
 [2.0.3]: https://github.com/byteventures/starfield/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/byteventures/starfield/compare/v2.0.1...v2.0.2

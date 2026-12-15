@@ -144,7 +144,7 @@
       const value = parseInt(e.target.value);
       hueValue.textContent = value;
       // Create a narrow hue range around the selected value
-      const hueRange = [value - 20, value + 20];
+      const hueRange = [Math.max(0, value - 20), Math.min(360, value + 20)];
       starfield.updateConfig({
         starColors: { hue: hueRange }
       });

@@ -71,6 +71,12 @@
         if (faded <= 0 || faded >= initial) throw new Error(label + ' trail did not fade');
       }
 
+      if (field.exitingTrails.length) {
+        const remaining = 30 - field.exitingTrails[0].age;
+        field._update(remaining * 1000 / 60);
+        field._render();
+        if (field.exitingTrails.length || energy()) throw new Error(label + ' exceeded 500 ms');
+      }
       for (let frame = 1; frame <= 300; frame++) {
         field._update(1000 / 60);
         field._render();

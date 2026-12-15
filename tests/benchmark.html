@@ -1,0 +1,107 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Starfield benchmark</title>
+<style>
+  body { margin: 0; background: black; color: white; font: 14px system-ui; }
+  canvas { display: block; }
+  pre { position: fixed; top: 0; left: 1em; background: #000a; }
+</style>
+<canvas></canvas>
+<pre id="result">Preparing…</pre>
+<script type="module">
+  // Serve this page alongside either checkout. Use a fresh browser context per run.
+  // ?count=1500&mode=fixed|adaptive|auto|image&build=src|dist
+  const query = new URLSearchParams(location.search);
+  const build = query.get('build') === 'dist' ? 'dist' : 'src';
+  const { default: Starfield } = await import('../' + build + '/index.js');
+  const mode = query.get('mode') || 'fixed';
+  const count = Number(query.get('count') || 300);
+  const result = document.querySelector('#result');
+
+  function percentile(values, fraction) {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.ceil(sorted.length * fraction) - 1];
+  }
+
+  async function measure() {
+    const random = Math.random;
+    let seed = 127;
+    Math.random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    // Keep optimizer writes out of the user's normal cache.
+    const key = Starfield.STORAGE_KEY;
+    const legacy = Starfield.LEGACY_STORAGE_KEY;
+    Starfield.LEGACY_STORAGE_KEY = legacy + ':benchmark:' + performance.timeOrigin;
+    Starfield.STORAGE_KEY = key + ':benchmark:' + performance.timeOrigin;
+    let field;
+    try {
+      const effect = query.get('effect');
+      const effects = { glow: 0.65, cameraDrift: 0.55, flyby: true };
+      const options = effect === 'all' ? effects : Object.hasOwn(effects, effect) ? { [effect]: effects[effect] } : {};
+      const { flyby, ...visuals } = options;
+      const population = mode === 'auto' ? {
+        starCount: 'auto', deviceDetection: { mobile: count, desktop: count },
+      } : { starCount: count };
+      field = new Starfield('canvas', { autoStart: false, ...population, reducedMotion: 'never', ...visuals,
+        ...(flyby ? { speed: 4, trailEffect: 0.85 } : {}) });
+      const initialCount = field.getStarCount?.() ?? field.stars.length;
+      if (mode === 'image') {
+        result.hidden = true;
+        const frames = Math.min(1800, Math.max(0, Number(query.get('frames') ?? 120)));
+        for (let frame = 0; frame < frames; frame++) {
+          field._activeTime = (frame + 1) * 1000 / 60;
+          field._update(1000 / 60);
+        }
+        field._render();
+        return { image: field.canvas.toDataURL() };
+      }
+      if (mode === 'fixed') field._runOptimization = () => {};
+      result.textContent = 'Warming up for 5 seconds, then sampling for 30 seconds…';
+      const intervals = [];
+      const counts = [];
+      const start = performance.now();
+      let previous;
+      field.start();
+      await new Promise((resolve, reject) => {
+        let id;
+        function finish(error) {
+          cancelAnimationFrame(id);
+          document.removeEventListener('visibilitychange', interrupt);
+          window.removeEventListener('resize', interrupt);
+          if (error) reject(error);
+          else resolve();
+        }
+        const interrupt = () => finish(new Error('Benchmark interrupted. Keep the viewport visible and fixed.'));
+        document.addEventListener('visibilitychange', interrupt);
+        window.addEventListener('resize', interrupt);
+        if (document.hidden) return interrupt();
+        function sample(now) {
+          if (now - start >= 5000) {
+            if (previous !== undefined) {
+              intervals.push(now - previous);
+              counts.push(field.getStarCount?.() ?? field.stars.length);
+            }
+            previous = now;
+          }
+          if (now - start >= 35000) finish(intervals.length ? null : new Error('Empty benchmark'));
+          else id = requestAnimationFrame(sample);
+        }
+        id = requestAnimationFrame(sample);
+      });
+      const summary = {
+        build, mode, effect, count, initialCount, width: innerWidth, height: innerHeight, ratio: devicePixelRatio,
+        median: percentile(intervals, 0.5), p95: percentile(intervals, 0.95),
+        population: percentile(counts.slice(Math.floor(counts.length * 2 / 3)), 0.5),
+      };
+      result.textContent = JSON.stringify(summary, null, 2);
+      return { summary, intervals, counts };
+    } finally {
+      Math.random = random;
+      field?.destroy();
+      Starfield.LEGACY_STORAGE_KEY = legacy;
+      try { localStorage.removeItem(Starfield.STORAGE_KEY); } catch {}
+    }
+  }
+
+  window.benchmark = measure();
+  window.benchmark.catch(error => { result.textContent = error.message; });
+</script>

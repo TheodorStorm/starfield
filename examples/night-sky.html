@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night sky · Starfield experiments</title>
+<style>
+  body { margin: 0; background: #070818; color: white; font: 14px system-ui; }
+  canvas { position: fixed; inset: 0; background: linear-gradient(#05071b, #172652 55%, #c57274 88%); }
+  nav { position: fixed; inset: auto 0 0; padding: 20px; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; background: #030617cc; }
+  a { color: #a4f3df; }
+  button { font: inherit; padding: 6px 12px; }
+</style>
+<canvas aria-hidden="true"></canvas>
+<nav>
+  <a href="../demo.html">← Starfield</a>
+  <strong>Night sky</strong>
+  <label><input id="twinkle" type="checkbox" checked> Twinkle</label>
+  <label><input id="meteors" type="checkbox" checked> Meteors</label>
+  <button>Pause</button>
+  <span role="status"></span>
+</nav>
+<script type="module">
+  // A stationary observer below an atmosphere. This experiment runs independently.
+  const canvas = document.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const button = document.querySelector('button');
+  const twinkle = document.querySelector('#twinkle');
+  const meteors = document.querySelector('#meteors');
+  const stars = Array.from({ length: 950 }, () => ({
+    x: Math.random(), y: Math.random() * 0.81, size: 0.25 + Math.random() ** 3 * 1.15,
+    phase: Math.random() * Math.PI * 2, rate: 0.002 + Math.random() * 0.004,
+  }));
+  let paused = false;
+  let frame;
+  let previous;
+  let time = 0;
+  let meteor;
+  let next = 1800;
+
+  function draw() {
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#dbeaff';
+    const flicker = twinkle.checked && !reduced.matches;
+    for (const star of stars) {
+      const variation = flicker ? 0.22 * Math.sin(star.phase + time * star.rate) : 0;
+      ctx.globalAlpha = (0.78 + variation) * (1 - star.y);
+      ctx.beginPath();
+      ctx.arc(star.x * w, star.y * h, star.size, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    if (meteor) {
+      const t = (time - meteor.start) / 800;
+      const length = Math.min(w, h) * 0.5;
+      const dx = length * meteor.sign;
+      const dy = length * 0.55;
+      const x = meteor.x * w + (t - 0.5) * dx;
+      const y = meteor.y * h + (t - 0.5) * dy;
+      const tail = Math.min(t, 0.38);
+      const gradient = ctx.createLinearGradient(x - dx * tail, y - dy * tail, x, y);
+      gradient.addColorStop(0, 'transparent');
+      gradient.addColorStop(1, 'rgba(230,246,255,' + Math.sin(Math.PI * t) + ')');
+      ctx.strokeStyle = gradient;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(x - dx * tail, y - dy * tail);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+    for (let layer = 0; layer < 3; layer++) {
+      ctx.fillStyle = ['#313052', '#151936', '#080b20'][layer];
+      ctx.beginPath();
+      ctx.moveTo(0, h);
+      for (let x = 0; x <= w + 4; x += 4) {
+        const a = x / w * 9 + layer * 4;
+        ctx.lineTo(x, h * (0.74 + layer * 0.07 + 0.043 * Math.sin(a) + 0.021 * Math.cos(3 * a) + 0.004 * Math.sin(a * 31)));
+      }
+      ctx.lineTo(w, h);
+      ctx.fill();
+    }
+  }
+
+  function tick(now) {
+    time += now - (previous ?? now);
+    previous = now;
+    const wasVisible = !!meteor;
+    if (meteor && time - meteor.start >= 800) meteor = null;
+    if (meteors.checked && time >= next) {
+      meteor = { start: time, sign: Math.random() < 0.5 ? 1 : -1,
+        x: 0.3 + Math.random() * 0.4, y: 0.2 + Math.random() * 0.3 };
+      next = time + 4000 + Math.random() * 9000;
+    }
+    if (wasVisible || meteor || twinkle.checked) draw();
+    frame = requestAnimationFrame(tick);
+  }
+  function sync() {
+    cancelAnimationFrame(frame);
+    previous = undefined;
+    if (reduced.matches || !meteors.checked) meteor = null;
+    button.textContent = paused ? 'Resume' : 'Pause';
+    button.disabled = reduced.matches;
+    document.querySelector('[role=status]').textContent = reduced.matches ? 'System reduced motion' : '';
+    if (document.hidden) return;
+    draw();
+    if (!paused && !reduced.matches && (twinkle.checked || meteors.checked)) frame = requestAnimationFrame(tick);
+  }
+  function resize() {
+    canvas.width = innerWidth;
+    canvas.height = innerHeight;
+    sync();
+  }
+  button.onclick = () => { paused = !paused; sync(); };
+  meteors.onchange = twinkle.onchange = sync;
+  reduced.addEventListener('change', sync);
+  document.addEventListener('visibilitychange', sync);
+  addEventListener('resize', resize);
+  resize();
+</script>
+</html>

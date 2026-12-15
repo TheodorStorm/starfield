@@ -1,0 +1,297 @@
+import Starfield from '../src/index.js';
+import { scenes } from './scenes.js';
+
+const $ = id => document.getElementById(id);
+const canvas = $('starfield-canvas');
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const defaults = {
+  ...scenes.Classic, debug: false, reducedMotion: 'system', autoStart: true,
+  targetFPS: 60, maxStarCount: 10000, deviceDetection: { mobile: 200, desktop: 500 },
+};
+const clone = value => JSON.parse(JSON.stringify(value));
+let options = clone(defaults);
+let field;
+let preset = 'Classic';
+let requested = 300;
+let gradient = options.background;
+let edited = false;
+const sliders = new Map();
+
+let poll;
+function stats() {
+  clearTimeout(poll);
+  if (document.hidden) return;
+  const reduced = options.reducedMotion === 'always' || (options.reducedMotion === 'system' && motion.matches);
+  if (field.isRunning && !reduced) poll = setTimeout(stats, 500);
+  $('star-count').textContent = field.getStarCount().toLocaleString('en-US');
+  $('fps-display').textContent = !field.isRunning ? 'Paused' : reduced ? 'Static'
+    : field.getCurrentFPS() ? field.getCurrentFPS() + ' FPS' : 'Calibrating…';
+  $('pause').textContent = field.isRunning ? 'Pause' : 'Play';
+  $('reduced').hidden = !reduced;
+  $('resolution').textContent = canvas.width + ' × ' + canvas.height + ' · Canvas 2D';
+  const { trial, retryAt, reduceAt } = field.performanceStats;
+  const state = !field.isRunning || reduced ? 'Suspended'
+    : options.starCount !== 'auto' ? 'Manual start · FPS protection on'
+    : trial ? 'Testing ' + field.getStarCount() + ' stars'
+    : field._activeTime < Math.max(retryAt, reduceAt) ? 'Cooling down'
+    : field.getStarCount() === options.maxStarCount ? 'At cap' : 'Measuring';
+  $('optimizer').textContent = state + ' · Target ' + options.targetFPS + ' FPS';
+  $('custom').textContent = edited ? 'Modified' : '';
+  $('count-help').textContent = options.starCount === 'auto'
+    ? 'Starts from a saved or device count. Tries more stars when FPS is stable and rolls back if the new load is too high.'
+    : 'Raise Requested stars to add stars now, up to the population cap.';
+}
+
+function recreate() {
+  field?.destroy();
+  field = new Starfield(canvas, options);
+  window.removeEventListener('resize', redrawPaused);
+  window.addEventListener('resize', redrawPaused);
+  stats();
+}
+
+// Keep the requested settings independent of the optimizer's live population.
+function apply(patch, custom = true) {
+  try {
+    field.updateConfig(patch);
+    Object.assign(options, patch);
+    if (!field.isRunning) field._render();
+    if (custom) edited = true;
+    $('error').textContent = '';
+    stats();
+    return true;
+  } catch (error) {
+    $('error').textContent = error.message;
+    return false;
+  }
+}
+
+function slider(group, key, label, min, max, step) {
+  const id = key === 'trailEffect' ? 'trail-effect' : key.replaceAll('.', '-');
+  const box = document.createElement('div');
+  box.innerHTML = '<div class="row"><label></label><input type="number"></div><input type="range">';
+  const [number, range] = box.querySelectorAll('input');
+  box.querySelector('label').htmlFor = id;
+  box.querySelector('label').textContent = label;
+  range.id = id;
+  number.id = id + '-value';
+  number.setAttribute('aria-label', label + ' value');
+  const [name, prop, index] = key.split('.');
+  function refresh() {
+    const value = name === 'starCount' ? requested : key.split('.').reduce((obj, k) => obj[k], options);
+    number.value = range.value = value;
+    number.disabled = range.disabled = name === 'starCount' && options.starCount === 'auto';
+  }
+  function change(input) {
+    if (!input.reportValidity() || !Number.isFinite(input.valueAsNumber)) return refresh();
+    const value = input.valueAsNumber;
+    const patch = { [name]: value };
+    if (prop) {
+      patch[name] = clone(options[name]);
+      if (index !== undefined) patch[name][prop][index] = value;
+      else patch[name][prop] = value;
+      if (name === 'starSize' && patch[name].min > patch[name].max) {
+        patch[name][prop === 'min' ? 'max' : 'min'] = value;
+      }
+      if (name === 'deviceDetection' && options.starCount === 'auto') patch.starCount = 'auto';
+    }
+    if (apply(patch) && name === 'starCount') requested = value;
+    syncSliders();
+  }
+  for (const input of [range, number]) {
+    Object.assign(input, { min, max, step, required: true });
+    input.addEventListener(input === range ? 'input' : 'change', () => change(input));
+  }
+  $(group).append(box);
+  sliders.set(key, refresh);
+}
+
+function syncSliders() {
+  sliders.forEach(refresh => refresh());
+}
+
+slider('motion-sliders', 'speed', 'Speed', 0.01, 10, 0.01);
+slider('motion-sliders', 'trailEffect', 'Trail length', 0, 1, 0.01);
+slider('motion-sliders', 'cameraDrift', 'Camera drift', 0, 1, 0.01);
+slider('motion-sliders', 'glow', 'Glow', 0, 1, 0.01);
+slider('motion-sliders', 'focalLength', 'Focal length', 50, 1000, 1);
+slider('target', 'targetFPS', 'Target FPS', 15, 240, 1);
+slider('star-sliders', 'starCount', 'Requested stars', 1, 50000, 1);
+slider('star-sliders', 'maxStarCount', 'Population cap', 100, 50000, 1);
+slider('star-sliders', 'starSize.min', 'Minimum size', 0.1, 10, 0.05);
+slider('star-sliders', 'starSize.max', 'Maximum size', 0.1, 10, 0.05);
+slider('star-sliders', 'starColors.hue.0', 'Hue start', 0, 360, 1);
+slider('star-sliders', 'starColors.hue.1', 'Hue end', 0, 360, 1);
+slider('star-sliders', 'starColors.saturation', 'Saturation', 0, 100, 1);
+slider('star-sliders', 'starColors.lightness', 'Lightness', 0, 100, 1);
+slider('device', 'deviceDetection.mobile', 'Mobile count', 1, 10000, 1);
+slider('device', 'deviceDetection.desktop', 'Desktop count', 1, 10000, 1);
+
+function renderStops() {
+  $('stops').replaceChildren();
+  gradient.colors.forEach(({ stop, color }, i) => {
+    const row = document.createElement('div');
+    row.className = 'stop';
+    row.innerHTML = '<input type="color"><input type="text"><input type="number" min="0" max="1" step=".01"><input type="number" min="0" max="100" step="1"><button>×</button>';
+    const [picker, hex, pos, alpha, remove] = row.children;
+    ['Color', 'Hex color', 'Position', 'Opacity percent', 'Remove'].forEach((label, j) => {
+      row.children[j].setAttribute('aria-label', label + ' stop ' + (i + 1));
+      row.children[j].title = label;
+    });
+    hex.value = picker.value = color.slice(0, 7);
+    pos.value = stop;
+    alpha.value = Math.round(parseInt(color.slice(7) || 'ff', 16) / 2.55);
+    function commit() {
+      if (!/^#[a-f0-9]{6}$/i.test(hex.value) || !pos.value || !alpha.value ||
+          !pos.reportValidity() || !alpha.reportValidity()) {
+        $('error').textContent = 'Use #RRGGBB, a position from 0 to 1 and opacity from 0 to 100.';
+        return;
+      }
+      const next = clone(gradient);
+      const opacity = Math.round(Number(alpha.value) * 255 / 100).toString(16).padStart(2, '0');
+      next.colors[i] = { stop: Number(pos.value), color: hex.value + (opacity === 'ff' ? '' : opacity) };
+      if (apply({ background: next })) {
+        picker.value = hex.value;
+        gradient = next;
+      }
+    }
+    picker.oninput = () => { hex.value = picker.value; commit(); };
+    hex.onchange = pos.onchange = alpha.onchange = commit;
+    remove.disabled = gradient.colors.length <= 2;
+    remove.onclick = () => {
+      const next = clone(gradient);
+      next.colors.splice(i, 1);
+      if (apply({ background: next })) { gradient = next; renderStops(); }
+    };
+    $('stops').append(row);
+  });
+}
+
+$('add').onclick = () => {
+  const next = clone(gradient);
+  next.colors.push({ stop: 0.5, color: '#253256' });
+  next.colors.sort((a, b) => a.stop - b.stop);
+  if (apply({ background: next })) { gradient = next; renderStops(); }
+};
+$('gradient').onchange = e => {
+  apply({ background: e.target.checked ? gradient : false });
+  $('gradient-editor').hidden = !e.target.checked;
+};
+$('grid').onchange = e => document.body.classList.toggle('grid', e.target.checked);
+$('overlay').onchange = e => { $('sample').hidden = !e.target.checked; };
+$('auto').onchange = e => { apply({ starCount: e.target.checked ? 'auto' : requested }); syncSliders(); };
+$('motion').onchange = e => apply({ reducedMotion: e.target.value }, false);
+for (const key of ['debug', 'autoStart']) $(key).onchange = e => apply({ [key]: e.target.checked }, false);
+$('restart').onclick = recreate;
+$('pause').onclick = () => { if (field.isRunning) field.stop(); else field.start(); stats(); };
+$('flyby').onclick = () => { apply({ speed: 4, trailEffect: 0.85 }); syncSliders(); };
+$('disable').onclick = () => {
+  apply({ glow: 0, cameraDrift: 0, speed: scenes[preset].speed, trailEffect: scenes[preset].trailEffect });
+  syncSliders();
+};
+
+function refresh() {
+  requested = options.starCount;
+  gradient = options.background;
+  $('gradient-editor').hidden = false;
+  $('gradient').checked = true;
+  $('auto').checked = false;
+  $('motion').value = options.reducedMotion;
+  for (const key of ['debug', 'autoStart']) $(key).checked = options[key];
+  for (const button of $('presets').children) button.setAttribute('aria-pressed', button.textContent === preset);
+  edited = false;
+  $('error').textContent = '';
+  syncSliders();
+  renderStops();
+  stats();
+}
+
+// Use a small, static preview for each recipe. No additional animation loops.
+const preview = document.createElement('canvas');
+preview.width = 168;
+preview.height = 108;
+const ctx = preview.getContext('2d');
+for (const [name, scene] of Object.entries(scenes)) {
+  const button = document.createElement('button');
+  button.textContent = name;
+  button.onclick = () => {
+    if (apply(clone(scene), false)) { preset = name; refresh(); }
+  };
+  const gradient = ctx.createRadialGradient(84, 54, 0, 84, 54, Math.max(preview.width, preview.height));
+  scene.background.colors.forEach(({ stop, color }) => gradient.addColorStop(stop, color));
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 168, 108);
+  ctx.strokeStyle = 'hsl(' + scene.starColors.hue[0] + ' ' + scene.starColors.saturation + '% 82%)';
+  for (let i = 1; i < Math.min(140, scene.starCount / 6); i++) {
+    const x = (i * 73.1) % 168 - 84;
+    const y = (i * i * 19.17) % 108 - 54;
+    ctx.globalAlpha = 0.22 + (i % 5) * 0.18;
+    ctx.lineWidth = 0.8 + (i % 4) * 0.35;
+    ctx.beginPath();
+    ctx.moveTo(x + 84, y + 54);
+    const k = 1.02 + scene.speed * scene.trailEffect * 0.046;
+    ctx.lineTo(x * k + 84, y * k + 54);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  button.style.backgroundImage = 'linear-gradient(transparent, #030515b0), url(' + preview.toDataURL() + ')';
+  $('presets').append(button);
+}
+$('reset').onclick = () => {
+  options = clone(defaults);
+  preset = 'Classic';
+  $('overlay').checked = $('grid').checked = false;
+  document.body.classList.remove('grid');
+  $('sample').hidden = true;
+  recreate();
+  refresh();
+};
+
+for (const tab of document.querySelectorAll('nav button')) {
+  tab.onclick = () => {
+    for (const other of document.querySelectorAll('nav button')) {
+      other.setAttribute('aria-pressed', tab === other);
+      $(other.dataset.section).hidden = other !== tab;
+    }
+  };
+}
+function togglePanel(visible) {
+  $('panel').hidden = !visible;
+  $('open').hidden = visible;
+  $(visible ? 'hide' : 'open').focus();
+}
+$('hide').onclick = () => togglePanel(false);
+$('open').onclick = () => togglePanel(true);
+const dialog = document.querySelector('dialog');
+const snippet = dialog.querySelector('textarea');
+$('code').onclick = () => {
+  snippet.value = [
+    '<style>body { margin: 0; overflow: hidden; } canvas { display: block; }</style>',
+    '<canvas id="stars"></canvas>',
+    '<script type="module">',
+    "  import Starfield from '@byteventures/starfield';",
+    "  const field = new Starfield('#stars', " + JSON.stringify(options, null, 2).replaceAll('\n', '\n  ') + ');',
+    ...(options.autoStart ? [] : ['  // Call field.start() when ready.']),
+    '</script>',
+  ].join('\n');
+  $('copied').textContent = '';
+  dialog.showModal();
+};
+$('close').onclick = () => dialog.close();
+$('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(snippet.value);
+    $('copied').textContent = 'Copied';
+  } catch {
+    snippet.select();
+    $('copied').textContent = 'Select Copy in your browser.';
+  }
+};
+recreate();
+refresh();
+motion.addEventListener('change', stats);
+function redrawPaused() {
+  if (!field.isRunning) field._render();
+  stats();
+}
+document.addEventListener('visibilitychange', stats);

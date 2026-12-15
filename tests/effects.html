@@ -1,0 +1,151 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Light and motion regression</title>
+<pre id="result">Checking effects…</pre>
+<script type="module">
+  import Source from '../src/index.js';
+  import Built from '../dist/index.js';
+
+  const result = document.querySelector('#result');
+  let assertions = 0;
+  function check(condition, message) {
+    if (!condition) throw new Error(message);
+    assertions++;
+  }
+
+  function run(Starfield, background) {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const field = new Starfield(canvas, {
+      background, autoStart: false, starCount: 1, reducedMotion: 'never', trailEffect: 1,
+    });
+    try {
+      canvas.width = 160;
+      canvas.height = 100;
+      field.centerX = 80;
+      field.centerY = 50;
+      const star = field.stars[0];
+      const image = () => {
+        field._render();
+        return ctx.getImageData(0, 0, 160, 100).data;
+      };
+      const same = (a, b) => a.every((v, i) => v === b[i]);
+      Object.assign(star, { x: 10000, y: 0, z: 0, startZ: 0, baseSize: 2, hue: 220 });
+      const clean = image();
+      star.x = 0;
+      const core = image();
+      check(!field._halos, 'default cache');
+      field.updateConfig({ glow: 1 });
+      const lit = image();
+      const ring = (50 * 160 + 85) * 4;
+      check(!same(lit.slice(ring, ring + 4), core.slice(ring, ring + 4)), 'missing glow');
+      for (let hue = 0; hue <= 360; hue += 3) {
+        star.hue = hue;
+        field._render();
+      }
+      check(field._halos.size <= 36, 'unbounded tint cache');
+      star.hue = 220;
+      field.updateConfig({ glow: 0 });
+      star.x = 10000;
+      const cleared = image();
+      check(!field._halos && same(cleared, clean), 'residual glow');
+      star.x = 0;
+      const steady = image();
+      check(same(steady, core), 'changed core');
+      for (const patch of [{ glow: NaN }, { glow: 1.1 }, { cameraDrift: -1 }, { cameraDrift: Infinity }]) {
+        const previous = field.config;
+        let threw = false;
+        try { field.updateConfig(patch); } catch { threw = true; }
+        check(threw && previous === field.config, 'invalid effect accepted');
+      }
+      field.updateConfig({ cameraDrift: 1, speed: 10 });
+      field._activeTime = 3500;
+      field._updateCamera();
+      check(Math.hypot(field._offsetX, field._offsetY) <= 5 && field._offsetX > 0, 'camera bounds');
+      const near = field._project(0, 0, 0);
+      const far = field._project(0, 0, 900);
+      check(Math.abs(near.x - 80) > Math.abs(far.x - 80) * 3, 'missing parallax');
+      const path = [900, 600, 300].map(z => field._project(100, 0, z));
+      check(path[2].x - path[1].x > path[1].x - path[0].x && path[2].scale > path[1].scale,
+        'flyby did not accelerate and grow');
+      for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const edge = sx ? 80 - sx * field._offsetX : 50 - sy * field._offsetY;
+        Object.assign(star, { x: sx * edge, y: sy * edge, z: 1, startZ: 200, baseSize: 1 });
+        field._update(2);
+        check(star.startZ === 200, 'early exit');
+        field._update(24);
+        check(star.startZ !== 200 && field.exitingTrails.length, 'missed exit');
+        field.exitingTrails.splice(0, field.exitingTrails.length - 1);
+        star.x = 10000;
+        const frozen = image();
+        check(!same(frozen, clean), 'missing detached trail');
+        field._activeTime += 5000;
+        field._updateCamera();
+        check(same(frozen, image()), 'camera moved detached trail');
+        field.exitingTrails.length = 0;
+      }
+      field.updateConfig({ glow: 1, cameraDrift: 1, speed: 0.06 });
+      for (const [sx, sy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const edge = sx ? 80 - sx * field._offsetX : 50 - sy * field._offsetY;
+        Object.assign(star, { x: sx * (edge + 2), y: sy * (edge + 2), z: 0, startZ: 100, baseSize: 1 });
+        field._update(16);
+        check(star.startZ === 100 && !same(image(), clean), 'clipped halo');
+      }
+      field.updateConfig({ cameraDrift: 0, speed: 10 });
+      field._update(16);
+      field.exitingTrails.length = 0;
+      Object.assign(star, { x: 90, y: 0, z: 0, startZ: 300, baseSize: 2 });
+      field.updateConfig({ glow: 0 });
+      field._update(1000 / 60);
+      check(field.exitingTrails.length === 1, 'disabling glow erased a visible trail');
+      field.exitingTrails.length = 0;
+      field.updateConfig({ cameraDrift: 1, speed: 0.06 });
+      field._activeTime = 0;
+      field._update(16);
+      field.exitingTrails.length = 0;
+      field._updateCamera();
+      Object.assign(star, { x: 80.19, y: 0, z: 0, startZ: 100, baseSize: 0.1 });
+      field._activeTime = 1000 / 60;
+      field._update(1000 / 60);
+      const trail = field.exitingTrails[0];
+      check(trail && trail.offsetX > 0 && trail.offsetX < field._offsetX && trail.age < 1,
+        'moving camera lost the exit trail');
+      field.exitingTrails.length = 0;
+      field.updateConfig({ cameraDrift: 0, speed: 4 });
+      check(!field._offsetX && !field._offsetY, 'paused drift edit ignored');
+      field._update(16);
+      field.exitingTrails.length = 0;
+      field._activeTime = 5000;
+      field._updateCamera();
+      Object.assign(star, { x: 79, y: 0, z: 0, startZ: 200, baseSize: 1 });
+      field.updateConfig({ cameraDrift: 1 });
+      field._update(1000 / 60);
+      check(field.exitingTrails.length === 1, 'live drift edit dropped the trail');
+      field.updateConfig({ glow: 1 });
+      field._update(1200);
+      star.x = 10000;
+      check(same(image(), clean), 'glow did not clear on exit');
+      image();
+      field.updateConfig({ reducedMotion: 'always' });
+      check(!field._offsetX && !field._offsetY, 'static motion');
+      field.updateConfig({ glow: 0, cameraDrift: 0 });
+      field._update(600);
+      star.x = 10000;
+      check(same(image(), clean), 'combined effect residue');
+    } finally {
+      field.destroy();
+    }
+  }
+
+  try {
+    for (const Field of [Source, Built]) {
+      for (const background of [false, undefined, { colors: [
+        { stop: 0, color: '#05153080' }, { stop: 1, color: '#45205770' },
+      ] }]) run(Field, background);
+    }
+    result.textContent = 'Passed ' + assertions + ' effect assertions.';
+  } catch (error) {
+    result.textContent = error.stack;
+    throw error;
+  }
+</script>

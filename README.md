@@ -11,6 +11,10 @@ A customizable, performant 3D starfield scroller animation for web projects. Cre
 - 💪 **TypeScript Support** - Full type definitions included
 - ⚡ **Performant** - Uses requestAnimationFrame and canvas optimization
 
+See the [roadmap and release plans](https://github.com/TheodorStorm/starfield/blob/main/ROADMAP.md) for proposed features from v2.3.0 through v3.0.0.
+
+[Try the latest stable demo](https://theodorstorm.github.io/starfield/). The local playground may include features awaiting release.
+
 ## Installation
 
 ```bash
@@ -120,6 +124,7 @@ All options are optional. The defaults create a colorful starfield with blue-pur
 const starfield = new Starfield('#myCanvas', {
   // Initial count (1–50,000) or 'auto' for cached or device-based selection
   starCount: 'auto', // 'auto' | number (default: 'auto')
+  targetFPS: 60, // 15–240
 
   // Animation speed (higher = faster)
   speed: 0.6, // number (default: 0.6)
@@ -154,8 +159,14 @@ const starfield = new Starfield('#myCanvas', {
   // Motion blur effect (0-1, higher = more trail)
   trailEffect: 0.3, // number (default: 0.3)
 
+  glow: 0,
+  cameraDrift: 0,
+
   // Auto-start animation
   autoStart: true, // boolean (default: true)
+
+  // Follow the system preference, always reduce motion, or never reduce it
+  reducedMotion: 'system', // 'system' | 'always' | 'never'
 
   // Device-specific star counts when using 'auto'
   deviceDetection: {
@@ -172,6 +183,25 @@ const starfield = new Starfield('#myCanvas', {
 ```
 
 The radial gradient starts at the canvas center. Stop 1 is a full canvas width or height away, whichever is larger, so it falls beyond the visible corners. On a landscape canvas, stop 0.5 reaches the left and right edges at mid-height. Stop positions must be finite numbers from 0 to 1.
+
+## Light and motion
+
+Try the [playground](./demo.html) with the development server. Choose a preset preview, tune Motion, Stars, Backdrop and Setup, then select **Get code**. The seven previews export ordinary options. The live population can differ from the requested count as calibration runs.
+
+```js
+starfield.updateConfig({ glow: 0.65, cameraDrift: 0.25 });
+starfield.updateConfig({ speed: 4, trailEffect: 0.85 }); // Close flybys
+```
+
+`glow` and `cameraDrift` take numbers from 0 to 1. Glow adds a soft halo beneath each star. Nearby stars shift more than distant stars as the camera moves. At full strength the displacement is at most 5% of the shorter viewport dimension. Reduced motion keeps glow and removes drift. The [night sky example](./examples/night-sky.html) shows atmospheric twinkle and meteors separately.
+
+## Playback and reduced motion
+
+By default, Starfield follows the system's reduced-motion preference and responds when it changes. Use `reducedMotion: 'always'` for a static field or `'never'` for animation regardless of that preference. If the browser cannot detect motion preferences, `'system'` allows animation.
+
+With playback enabled, a static field draws once and repaints on resize or configuration changes. It consumes no continuous animation frames and skips FPS optimization. Hidden tabs suspend drawing in all modes. Returning to the tab resumes requested playback without advancing stars or trails by the time spent away.
+
+`isRunning` tells you whether playback was requested. It stays true while the tab is hidden or the field is static. Calling `stop()` prevents automatic resume. With `autoStart: false`, call `start()` to draw the first frame.
 
 ## API Methods
 
@@ -197,7 +227,7 @@ starfield.resize();
 ```
 
 ### `updateConfig(newConfig)`
-Apply a partial configuration without restarting the animation. A running instance uses the changes on its next frame.
+Apply a partial configuration without restarting the animation. The merged settings, including new gradient colors, are validated before the change takes effect. An invalid patch throws and preserves the previous settings and playback state.
 
 After `background: false`, use `updateConfig({ background: {} })` to restore the default gradient. A partial gradient update in this state fills omitted settings from the defaults.
 
@@ -208,8 +238,11 @@ starfield.updateConfig({
 });
 ```
 
+### `getStarCount()`
+Get the current number of stars after device selection, capping and FPS adjustments. The count excludes fading trails and returns zero after `destroy()`.
+
 ### `getCurrentFPS()`
-Get the rounded rolling frame rate. It starts at zero until ten frames have been sampled. Stopping retains the last reading.
+Get the rounded rolling frame rate. It starts at zero until ten frames have been sampled. After suspension or a stop, the last reading remains available until ten new samples arrive.
 
 ```javascript
 const fps = starfield.getCurrentFPS();
@@ -397,18 +430,15 @@ Tested on:
 
 ### Automatic FPS Optimization (v2.0.0+)
 
-Starfield targets 60 FPS by adjusting the star count in two phases.
+Set `targetFPS` from 15 to 240. The default is 60. This is a density target, not a frame limiter. The browser and display determine the attainable frame rate.
 
-**Two-Phase Optimization:**
-1. **Initial Calibration** (1-second measurements, up to 8 attempts)
-   - Accepts 54–90 FPS without further calibration.
+**Automatic density** (`starCount: 'auto'`, the default) starts at a cached or device count. At 97% of target or better it tries doubling the count in steps of at most 4,000 new stars, up to `maxStarCount`. A trial below 95% rolls back. The next attempts split the gap between the last good and failed counts. Once within 5%, growth pauses for 30 active seconds. A typical measurement takes 750 ms and at least ten frames. A severe slowdown can stop a growth trial after 250 ms and ten frames.
 
-2. **Continuous Optimization** (3-second measurement intervals, at least 10 seconds between adjustments)
-   - Leaves the count unchanged at 51–78 FPS.
-   - Outside that range, limits each step to about 20% before applying count bounds and skips changes below 5%.
+If FPS falls below 95% of target, auto mode can try fewer stars. If that fails to improve FPS, it restores the prior count and waits. This protects density when a display cannot reach the requested rate. A stable 60 Hz display can still gain stars at the default target.
 
-**localStorage Caching:**
-With `starCount: 'auto'`, Starfield checks localStorage for a cached count before using device detection. Pages on the same origin share the key `@byteventures/starfield:optimized-count`.
+**Numeric starting counts** skip device selection and automatic doubling. During initial one-second measurements the optimizer accepts 90–150% of target. After calibration it accepts 85–130%, checks three-second windows, and spaces changes at least ten seconds apart. A numeric count requests a starting density, not a permanent lock.
+
+At 60 FPS, the cache uses `@byteventures/starfield:optimized-count`. Other targets append the target value, such as `:120`. Automatic trials do not save tentative counts. Pages on the same origin share these settings. Raising the cap gives automatic mode room to grow. Set a numeric count to request a specific population immediately.
 
 **Debug Mode:**
 Enable debug logging to monitor optimization in action:
@@ -429,7 +459,7 @@ Animation speed is normalized using delta time compensation, ensuring consistent
 3. **Trail Effect**: Set `trailEffect` to 0 for crisp points or increase it toward 1 for longer streaks. Stars travel beyond the canvas edge before recycling. The remaining streak shortens and fades independently for up to half a second of animation time.
 4. **Starting Count**: A numeric `starCount` skips initial device detection. FPS optimization can still change the count.
 5. **Background Gradient**: Set `background: false` if you have your own background to reduce rendering overhead
-6. **Max Star Cap**: `maxStarCount` defaults to 10,000 and limits explicit, automatic and optimized counts. Lowering it trims excess stars immediately. Raising it allows future increases. To increase the count immediately, pass `starCount` in the same update.
+6. **Max Star Cap**: `maxStarCount` defaults to 10,000 and limits explicit, automatic and optimized counts. Lowering it trims excess stars immediately. Raising it allows future increases. To increase the count immediately, pass a numeric `starCount` in the same update.
 
 ## Repository Blueprint
 
@@ -460,6 +490,8 @@ Use Node.js 14 or newer. The package has no automated test script. [package.json
 2. Run `npm run dev`. In [the source demo](http://localhost:3000/demo.html), change speed, trails and gradient colors. Resize the window and watch for lingering pixels as stars reset.
 3. Open [the packaged example](http://localhost:3000/examples/basic.html) to check the built entry point. Check both pages for console errors.
 4. Open [the trail regression test](http://localhost:3000/tests/trails.html) to compare reset frames against clean backgrounds in both builds.
+5. Open [the playback tests](http://localhost:3000/tests/lifecycle.html) to check scheduling, reduced motion, validation and counts in both builds.
+6. Run [the benchmark](http://localhost:3000/tests/benchmark.html?count=300&mode=fixed) in a visible tab. Use `mode=fixed` to hold population constant, `mode=adaptive` for numeric calibration or `mode=auto` for automatic density search. Set `count=1500` for a denser field and `build=dist` for the packaged build. Each timing run takes 35 seconds.
 
 ## License
 

@@ -92,6 +92,12 @@ export interface DeviceDetection {
  * Starfield configuration options
  */
 export interface StarfieldOptions {
+  /** Target for adaptive density, 15–240 FPS. Defaults to 60. */
+  targetFPS?: number;
+  /** Halo strength from 0 to 1. Defaults to 0. */
+  glow?: number;
+  /** Camera movement from 0 to 1. Defaults to 0. */
+  cameraDrift?: number;
   /**
    * Initial count (1–50,000) or 'auto' for cached or device-based selection.
    * Both modes respect maxStarCount and allow FPS adjustments.
@@ -139,6 +145,13 @@ export interface StarfieldOptions {
   autoStart?: boolean;
 
   /**
+   * Follow the system preference, always render a static field, or always animate.
+   * Hidden documents suspend playback in all three modes.
+   * @default 'system'
+   */
+  reducedMotion?: 'system' | 'always' | 'never';
+
+  /**
    * Device-specific star count configuration
    */
   deviceDetection?: Partial<DeviceDetection>;
@@ -168,10 +181,15 @@ export default class Starfield {
   /**
    * Current configuration
    */
-  readonly config: Required<StarfieldOptions>;
+  readonly config: Readonly<Required<StarfieldOptions>> & {
+    readonly starSize: Readonly<StarSize>;
+    readonly starColors: Readonly<StarColors>;
+    readonly deviceDetection: Readonly<DeviceDetection>;
+    readonly background: false | Readonly<Background>;
+  };
 
   /**
-   * Whether the animation is currently running
+   * Whether playback is requested, including hidden and static states
    */
   readonly isRunning: boolean;
 
@@ -208,9 +226,15 @@ export default class Starfield {
   updateConfig(newConfig: Partial<StarfieldOptions>): void;
 
   /**
+   * Get the current population after capping and optimization.
+   * Excludes detached trails and returns zero after destruction.
+   */
+  getStarCount(): number;
+
+  /**
    * Get current frames per second (FPS)
    * Returns rolling average FPS based on recent frame times
-   * @returns Zero until ten samples, then rounded FPS. Stopping retains the last reading.
+   * @returns Initially zero. Retains the last reading until ten fresh samples after resume.
    */
   getCurrentFPS(): number;
 

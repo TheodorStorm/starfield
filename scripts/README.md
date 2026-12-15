@@ -11,13 +11,13 @@ The build generates the version information that Starfield logs in the browser, 
 
 ## Invariants
 
-- Use Node.js 14 or newer and a shell with `mkdir` and `cp`. The copy commands resolve paths from the working directory. [package.json:engines.node] [build.cjs:execSync]
-- Keep distributable JavaScript and declarations directly under `src/`. The copy patterns match only top-level `*.js` and `*.d.ts` files. [build.cjs:execSync]
+- Use Node.js 14 or newer. The copy commands resolve paths from the working directory. [package.json:engines.node] [build.cjs:files]
+- Keep distributable JavaScript and declarations directly under `src/`. Add new runtime modules to the explicit file list in the build and site workflow. [build.cjs:files]
 
 ## Side Effects
 
 - The script overwrites `src/version.js` before copying files. [build.cjs:fs.writeFileSync]
-- It creates `dist/` if needed and overwrites matching files without removing stale output. It logs the version and build completion. [build.cjs:execSync] [build.cjs:console.log]
+- It creates `dist/` if needed and rejects unexpected distribution files before copying the four allowed modules. It logs the version and build completion. [build.cjs:files] [build.cjs:console.log]
 
 ## Verification
 
