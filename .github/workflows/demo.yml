@@ -39,6 +39,7 @@ jobs:
           cp demo.html site/index.html
           cp demo.html site/demo.html
           cp dist/{index,Starfield,version}.js site/src/
+          if test -f dist/scenes.js; then cp dist/scenes.js site/src/; fi
           node --input-type=module -e "
             import Field, { Starfield } from './site/src/index.js';
             import { VERSION } from './site/src/version.js';

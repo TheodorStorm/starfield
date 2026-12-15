@@ -1,3 +1,4 @@
+import { presets, cloudOptions, backdrop, mix, interpolate, composite, hue, sampleHue } from './scenes.js';
 import { VERSION, REPO_URL } from './version.js';
 
 /**
@@ -18,6 +19,8 @@ export default class Starfield {
    * @private
    */
   static defaults = {
+    preset: 'classic',
+    nebula: false,
     starCount: 'auto', // number or 'auto' for device detection
     targetFPS: 60,
     resizeMode: 'window',
@@ -76,16 +79,10 @@ export default class Starfield {
 
     // Merge options with defaults
     if (!this._isObject(options)) throw new Error('Expected a configuration object');
-    const { starColors, starSize, deviceDetection } = Starfield.defaults;
-    this.config = this._mergeDeep({
-      ...Starfield.defaults, starSize: { ...starSize }, deviceDetection: { ...deviceDetection },
-      starColors: { ...starColors, hue: [...starColors.hue] },
-    }, options);
-
-    // Validate configuration
     this.ctx = this.canvas.getContext('2d');
     if (!this.ctx) throw new Error('Canvas 2D context unavailable');
-    this._validateConfig(this.config);
+    this._overrides = this._patch({}, options);
+    this.config = this._resolveScene(this._overrides);
 
     // Initialize state
     this.stars = [];
@@ -170,21 +167,36 @@ export default class Starfield {
     }
   }
 
-  /**
-   * Deep merge utility for configuration objects
-   * @private
-   */
-  _mergeDeep(target, source) {
-    const output = { ...target };
-    for (const [key, value] of Object.entries(source)) {
-      if (value === undefined || !Object.prototype.hasOwnProperty.call(target, key)) continue;
-      if (this._isObject(value) && this._isObject(target[key])) {
-        output[key] = this._mergeDeep(target[key], value);
-      } else {
-        output[key] = key === 'hue' && Array.isArray(value) ? [...value] : value;
-      }
+  /** Copy only recognized options. Replace arrays and preserve partial nested overrides. @private */
+  _patch(base, patch, schema = Starfield.defaults) {
+    const next = { ...base };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined || !Object.prototype.hasOwnProperty.call(schema, key)) continue;
+      if (this._isObject(value) && this._isObject(schema[key])) {
+        next[key] = this._patch(base[key], value, schema[key]);
+      } else if (key === 'nebula') {
+        next[key] = this._isObject(value)
+          ? this._patch(base[key] || {}, value, { seed: 0, opacity: 0, colors: [] })
+          : value;
+      } else if (Array.isArray(value)) {
+        next[key] = key === 'colors' ? Array.from(value, stop =>
+          this._isObject(stop) ? { stop: stop.stop, color: stop.color } : stop) : [...value];
+      } else next[key] = value;
     }
-    return output;
+    return next;
+  }
+
+  /** @private */
+  _resolveScene(overrides) {
+    const { preset = 'classic' } = overrides;
+    if (typeof preset !== 'string' || !Object.prototype.hasOwnProperty.call(presets, preset)) {
+      throw new Error('Unknown starfield preset');
+    }
+    const base = this._patch({}, Starfield.defaults);
+    const config = this._patch(this._patch(base, presets[preset]), overrides);
+    config.nebula = cloudOptions(config.nebula, this.ctx);
+    this._validateConfig(config);
+    return config;
   }
 
   /**
@@ -199,7 +211,7 @@ export default class Starfield {
    * Validate configuration values
    * @private
    */
-  _validateConfig(config, checkColors = true) {
+  _validateConfig(config) {
     if (!['system', 'always', 'never'].includes(config.reducedMotion)) {
       throw new Error("reducedMotion must be 'system', 'always' or 'never'");
     }
@@ -296,15 +308,7 @@ export default class Starfield {
         if (!Array.isArray(config.background.colors) || config.background.colors.length < 2) {
           throw new Error('background.colors must be an array with at least 2 color stops');
         }
-        // Keep caller-owned stops and shared defaults separate from live settings.
-        if (checkColors) {
-          const colors = Array.from(config.background.colors, cs =>
-            this._isObject(cs) ? { stop: cs.stop, color: cs.color } : cs
-          );
-          config.background = { ...config.background, colors };
-        }
-        // Use the same color parser as the real gradient before committing a patch.
-        const probe = checkColors ? this.ctx.createLinearGradient(0, 0, 1, 0) : null;
+        const probe = this.ctx.createLinearGradient(0, 0, 1, 0);
         config.background.colors.forEach((cs, i) => {
           if (!this._isObject(cs)) {
             throw new Error(`background.colors[${i}] must be an object with { stop, color }`);
@@ -315,7 +319,7 @@ export default class Starfield {
           if (typeof cs.color !== 'string') {
             throw new Error(`background.colors[${i}].color must be a string`);
           }
-          if (probe) probe.addColorStop(cs.stop, cs.color);
+          probe.addColorStop(cs.stop, cs.color);
         });
       }
     }
@@ -326,6 +330,16 @@ export default class Starfield {
    * @private
    */
   _drawBackgroundGradient() {
+    if (this._blend) {
+      const { source, target, amount } = this._blend;
+      composite(this.ctx, source, target, amount, this.centerX * 2, this.centerY * 2);
+      return;
+    }
+    if (this.config.nebula) {
+      if (!this._texture) this._texture = backdrop(this.config, this.centerX * 2, this.centerY * 2);
+      this.ctx.drawImage(this._texture, 0, 0, this.centerX * 2, this.centerY * 2);
+      return;
+    }
     if (!this.config.background) return;
 
     // Create and cache gradient object if not already cached
@@ -501,6 +515,12 @@ export default class Starfield {
     this.centerY = height / 2;
     if (hasSize) this.ctx.setTransform(this.canvas.width / width, 0, 0, this.canvas.height / height, 0, 0);
     this._updateCamera();
+    this._texture = null;
+    if (this._blend && hasSize) {
+      const blend = this._blend;
+      if (!blend.flattened) blend.source = backdrop(blend.from, width, height);
+      blend.target = backdrop(blend.to, width, height);
+    }
     this.backgroundGradient = null;
     if (this.isRunning && (changed || this._isStatic())) this._syncPlayback();
     else if (!this.isRunning && this._painted && hasSize && !document.hidden) this._render();
@@ -511,20 +531,26 @@ export default class Starfield {
    * @private
    */
   _resetStar(star) {
-    const { starSize, starColors } = this.config;
-    const [minHue, maxHue] = Array.isArray(starColors.hue)
-      ? starColors.hue
-      : [starColors.hue, starColors.hue];
-
     star.x = (Math.random() - 0.5) * 2000;
     star.y = (Math.random() - 0.5) * 2000;
     // A ray through the exact center never crosses a screen edge.
     if (star.x === 0 && star.y === 0) star.x = 1;
     star.z = Math.random() * 2000;
     star.startZ = star.z;
-    star.baseSize = starSize.min + Math.random() * (starSize.max - starSize.min);
-    star.hue = minHue + Math.random() * (maxHue - minHue);
+    star.sizeFactor = Math.random();
+    star.hueFactor = Math.random();
+    if (this._blend) star.fromHue = sampleHue(this._blend.from, star.hueFactor);
+    this._styleStar(star);
     return star;
+  }
+
+  /** Reuse a star's position within the size and hue ranges during scene changes. @private */
+  _styleStar(star) {
+    const { starSize } = this.config;
+    star.baseSize = mix(starSize.min, starSize.max, star.sizeFactor);
+    const blend = this._blend;
+    const target = sampleHue(blend ? blend.to : this.config, star.hueFactor);
+    star.hue = blend ? hue(star.fromHue, target, blend.amount) : target;
   }
 
   /**
@@ -776,7 +802,7 @@ export default class Starfield {
     }
 
     // Run optimization (both initial calibration and continuous optimization)
-    if (!this._jump) {
+    if (!this._jump && !this._blend) {
       if (this._settleUntil) {
         if (now >= this._settleUntil) {
           this._settleUntil = 0;
@@ -786,6 +812,7 @@ export default class Starfield {
     }
 
     // Even a zero-distance update would recycle stars outside the viewport.
+    if (this._blend) this._advanceScene(deltaTime);
     if (deltaTime > 0) this._update(deltaTime);
     this._render();
     const id = requestAnimationFrame(() => {
@@ -952,6 +979,7 @@ export default class Starfield {
   _syncPlayback() {
     if (this._isStatic()) {
       this.cancelWarp();
+      if (this._blend) this._advanceScene(this._blend.duration);
       this._recenter();
       this._pointerX = this._pointerY = 0;
     }
@@ -1045,14 +1073,90 @@ export default class Starfield {
     if (this._destroyed) return;
     if (!this._isObject(newConfig)) throw new Error('Expected a configuration object');
 
-    // Use the same own enumerable settings for validation and side effects.
-    newConfig = { ...newConfig };
-    // A disabled gradient has no settings to merge a partial patch into.
-    const base = this.config.background === false && this._isObject(newConfig.background)
-      ? { ...this.config, background: Starfield.defaults.background }
-      : this.config;
-    const candidate = this._mergeDeep(base, newConfig);
-    this._validateConfig(candidate, newConfig.background?.colors !== undefined || this.config.background === false);
+    const patch = { ...newConfig };
+    this._applyScene(this._patch(this._overrides, patch), patch);
+  }
+
+  /** Blend toward a named preset on the playback clock. */
+  transitionTo(preset, duration = 1000) {
+    if (this._destroyed) return;
+    if (typeof preset !== 'string' || !Number.isFinite(duration) || duration < 0 || duration > 30000) {
+      throw new Error('Expected a preset and a duration of 0–30000 ms');
+    }
+    this._applyScene({ ...this._overrides, preset }, { preset }, null, duration);
+  }
+
+  /** @private */
+  _beginScene(from, to, duration) {
+    const width = this.centerX * 2;
+    const height = this.centerY * 2;
+    const old = this._blend;
+    let source = this._texture;
+    this._texture = null;
+    if (old?.source && old.target) {
+      source = old.source;
+      composite(source.getContext('2d'), source, old.target, old.amount, source.width, source.height);
+      old.target = null;
+    }
+    this._blend = null;
+    for (const star of this.stars) star.fromHue = star.hue;
+    if (this._hasSize && !source) source = backdrop(from, width, height);
+    const target = this._hasSize ? backdrop(to, width, height) : null;
+    this._blend = {
+      from, to, duration, elapsed: 0, amount: 0, source, target, flattened: !!old?.source,
+      startCount: this.starCount, endCount: this._resolveStarCount(to.starCount),
+    };
+    this._syncScene();
+  }
+
+  /** Keep animated values separate from the immutable destination. @private */
+  _syncScene() {
+    const { to } = this._blend;
+    this.config = { ...to, starSize: { ...to.starSize }, starColors: { ...to.starColors, hue: [0, 0] } };
+    this._advanceScene(0);
+  }
+
+  /** @private */
+  _advanceScene(delta) {
+    const blend = this._blend;
+    blend.elapsed += delta;
+    const t = Math.min(1, blend.elapsed / blend.duration);
+    const amount = blend.amount = t * t * (3 - 2 * t);
+    if (t === 1) {
+      this.config = blend.to;
+      this._texture = blend.to.nebula ? blend.target : null;
+      this._blend = null;
+      this._resetSamples();
+      this._halos = null;
+      if (!this.config.trailEffect) this.exitingTrails.length = 0;
+    } else interpolate(this.config, blend.from, blend.to, amount);
+    const count = Math.round(mix(blend.startCount, blend.endCount, amount));
+    if (count !== this.starCount) this._setCount(count);
+    for (const star of this.stars) this._styleStar(star);
+  }
+
+  /** Restore a visual setting from the current preset. */
+  clearOverride(key) {
+    if (this._destroyed) return;
+    if (!['starCount', 'speed', 'glow', 'cameraDrift', 'starSize', 'starColors',
+      'background', 'nebula', 'trailEffect', 'focalLength'].includes(key)) {
+      throw new Error('Expected a visual option');
+    }
+    const overrides = { ...this._overrides };
+    delete overrides[key];
+    this._applyScene(overrides, { [key]: true }, key);
+  }
+
+  /** @private */
+  _applyScene(overrides, newConfig, cleared, duration = 0) {
+    const candidate = this._resolveScene(overrides);
+    this._overrides = overrides;
+    const selecting = newConfig.preset !== undefined;
+    if (selecting) newConfig = { ...newConfig, ...candidate };
+    const previous = this.config;
+    const continuing = this._blend && !selecting;
+    if (this._isStatic()) duration = 0;
+    if (cleared) newConfig[cleared] = candidate[cleared];
     const sizeChanged = candidate.resizeMode !== this.config.resizeMode || candidate.pixelRatio !== this.config.pixelRatio;
     const motionChanged = candidate.reducedMotion !== this.config.reducedMotion;
     if (candidate.cameraDrift !== this.config.cameraDrift ||
@@ -1062,8 +1166,7 @@ export default class Starfield {
       }
     }
     this.config = candidate;
-    if (newConfig.pointerParallax !== undefined) this._watchPointer();
-    if (newConfig.cameraDrift !== undefined || newConfig.pointerParallax !== undefined) this._updateCamera();
+    if (previous.pointerParallax !== candidate.pointerParallax) this._watchPointer();
     this._restartSearch();
     if (!candidate.glow || newConfig.starColors) this._halos = null;
 
@@ -1075,33 +1178,43 @@ export default class Starfield {
       stats.initialCalibrationComplete = false;
       stats.initialCalibrationAttempts = 0;
       stats.lastOptimizationTime = null;
-      this._setCount(newConfig.starCount === undefined ? this.starCount : candidate.starCount);
+      this._setCount(newConfig.starCount === undefined || (duration && selecting) ? this.starCount : candidate.starCount);
     }
 
-    if (newConfig.starColors || newConfig.starSize) {
-      const { starSize, starColors } = this.config;
-      const [minHue, maxHue] = Array.isArray(starColors.hue)
-        ? starColors.hue
-        : [starColors.hue, starColors.hue];
-
-      this.stars.forEach((star) => {
-        if (newConfig.starSize) {
-          star.baseSize = starSize.min + Math.random() * (starSize.max - starSize.min);
+    const backgroundChanged = newConfig.background !== undefined || newConfig.nebula !== undefined;
+    if (continuing) {
+      const blend = this._blend;
+      blend.to = candidate;
+      blend.from = this._patch(blend.from, newConfig);
+      if (newConfig.starColors?.hue !== undefined) {
+        for (const star of this.stars) star.fromHue = sampleHue(candidate, star.hueFactor);
+      }
+      if (newConfig.starCount !== undefined) blend.startCount = this.starCount;
+      blend.endCount = this._resolveStarCount(candidate.starCount);
+      if (backgroundChanged) {
+        if (newConfig.nebula !== undefined) blend.from.nebula = candidate.nebula;
+        if (newConfig.background !== undefined) blend.from.background = candidate.background;
+        blend.flattened = false;
+        if (this._hasSize) {
+          blend.source = backdrop(blend.from, this.centerX * 2, this.centerY * 2);
+          blend.target = backdrop(candidate, this.centerX * 2, this.centerY * 2);
         }
-        if (newConfig.starColors && newConfig.starColors.hue !== undefined) {
-          star.hue = minHue + Math.random() * (maxHue - minHue);
-        }
-      });
+      }
+      this._syncScene();
+    } else if (duration) {
+      this._beginScene(previous, candidate, duration);
+    } else {
+      this._blend = null;
+      if (newConfig.starColors || newConfig.starSize) {
+        for (const star of this.stars) this._styleStar(star);
+      }
+      if (newConfig.trailEffect === 0 || newConfig.focalLength !== undefined) this.exitingTrails.length = 0;
     }
-
-    if (newConfig.trailEffect === 0 || newConfig.focalLength !== undefined) {
-      this.exitingTrails.length = 0;
-    }
-
-    // Invalidate gradient cache if background changed
-    if (newConfig.background !== undefined) {
+    if (backgroundChanged) {
+      this._texture = null;
       this.backgroundGradient = null;
     }
+    if (newConfig.cameraDrift !== undefined || newConfig.pointerParallax !== undefined) this._updateCamera();
     if (motionChanged) this._watchMotion();
     if (sizeChanged) this.resize();
     if (motionChanged || (!sizeChanged && this._isStatic())) this._syncPlayback();
@@ -1113,6 +1226,8 @@ export default class Starfield {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    this._blend = null;
+    this._texture = null;
     this.cancelWarp();
     this._watchPointer();
     this._halos = null;

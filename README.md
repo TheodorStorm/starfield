@@ -186,7 +186,7 @@ The radial gradient starts at the canvas center. Stop 1 is a full canvas width o
 
 ## Light and motion
 
-Try the [playground](./demo.html) with the development server. Choose a preset preview, tune Motion, Stars, Backdrop and Setup, then select **Get code**. The seven previews export ordinary options. The live population can differ from the requested count as calibration runs.
+Try the [playground](./demo.html) with the development server. Choose a preset, tune Motion, Stars, Backdrop, Warp and Setup, then select **Get code**. The snippet includes the preset and your explicit overrides. The live population can differ from the requested count as calibration runs.
 
 ```js
 starfield.updateConfig({ glow: 0.65, cameraDrift: 0.25 });
@@ -237,6 +237,25 @@ document.querySelector('#jump').onclick = () => stars.warp({ duration: 3000, int
 - `pixelRatio` defaults to 1. Choose 0.5–3 or `'device'` (capped at 2). A ratio of 2 draws four times as many pixels.
 - `pointerParallax` ranges from 0 (off) to 1. A passive window listener tracks the pointer inside the canvas even with `pointer-events: none`. Leaving recenters the camera.
 - `warp()` defaults to 3,000 ms and 8× speed. Choose 100–15,000 ms and 1–12×. Retriggering starts from the current multiplier. Read `effectiveSpeed` during the jump or call `cancelWarp()` to restore the latest base speed. Pause and hidden tabs freeze progress. Stopped fields ignore new jumps. Reduced motion cancels jumps and suppresses steering.
+
+### Presets and transitions
+
+```js
+const stars = new Starfield('#stars', {
+  preset: 'deep-space',
+  maxStarCount: 2000,
+  glow: 0.5,
+});
+
+stars.transitionTo('aurora', 2000);
+stars.clearOverride('glow');
+```
+
+Choose `classic` (default), `deep-space`, `hyperspace`, `aurora`, `retro`, `minimal` or `cinematic`. The library applies defaults, the preset, then your explicit settings. Nested settings merge and arrays replace the previous array. Remove an override by its top-level visual key, such as `starSize`. In the playground, click a retained edit to remove it. Reset clears them all.
+
+Use `updateConfig({ preset: 'retro' })` for an immediate switch. `transitionTo(name, duration)` accepts 0–30,000 milliseconds and defaults to 1,000. A new transition starts from the visible blend. Pausing or hiding the tab freezes progress. Reduced motion applies the destination immediately. Warp multiplies the current travel speed throughout the blend.
+
+Set `nebula: false` to remove clouds or `true` for the default texture. For a repeatable pattern, try `nebula: { seed: 8, opacity: 0.35, colors: ['#18549e', '#6261d9'] }`. Use a safe integer seed, opacity from 0 to 1, and one to eight canvas colors. The seed affects the clouds alone. Set `background: false` for transparency around them.
 
 ### `resize()`
 Manually resize the canvas. Called automatically on window resize.

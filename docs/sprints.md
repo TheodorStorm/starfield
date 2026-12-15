@@ -14,9 +14,9 @@ A sprint completes one part of a release. Keep version changes separate until th
 | 6 | [2.4](releases/v2.4.0.md) | Embedded sizing, pixel density, optimizer isolation, updated controls and export. | Verified |
 | 7 | 2.4 | Warp, interruption, pointer steering, external keyboard trigger and input cleanup. Scroll, tilt and audio stay in examples. | Verified |
 | 8 | 2.4 final | Profile warp and input, remove redundant frame work and verify observer and listener teardown. | Verified |
-| 9 | [2.5](releases/v2.5.0.md) | Resolve presets and overrides, immediate selection, prototype depth groups and seeded clouds. | Planned |
-| 10 | 2.5 | Interrupted transitions, all 42 directed pairs, gallery and reference scenes. | Planned |
-| 11 | 2.5 final | Minimize scene code, texture peaks and allocations during blends. Verify stable memory across all pairs. | Planned |
+| 9 | [2.5](releases/v2.5.0.md) | Resolve presets and overrides, immediate selection, prototype depth groups and seeded clouds. | Verified |
+| 10 | 2.5 | Interrupted transitions, all 42 directed pairs, gallery and reference scenes. | Verified |
+| 11 | 2.5 final | Minimize scene code, texture peaks and allocations during blends. Verify stable memory across all pairs. | Verified |
 | 12 | [Renderer milestone](releases/v3.0.0.md) | Renderer separation, Canvas compatibility, hardware trials and package budget. | Planned |
 | 13 | Conditional | WebGL batching, fallback and resource recovery if the trials support it. | Evidence required |
 | 14 | Renderer milestone | Renderer comparison, snippet round trips and compatibility review. | Planned |

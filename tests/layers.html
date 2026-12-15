@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Depth allocation experiment</title>
+<pre id="result">Checking population allocation…</pre>
+<canvas></canvas>
+<script type="module">
+  import Starfield from '../src/index.js';
+
+  // Experiment only. All groups share camera travel and trail timing.
+  function allocate(count, groups) {
+    if (!groups.length || groups.length > 4 || groups.some(group =>
+      ![group.weight, group.size, group.speed].every(value => Number.isFinite(value) && value > 0))) {
+      throw new Error('Expected one to four positive groups');
+    }
+    const weight = groups.reduce((sum, group) => sum + group.weight, 0);
+    const exact = groups.map(group => count * group.weight / weight);
+    const sizes = exact.map(Math.floor);
+    const order = sizes.map((_, i) => i).sort((a, b) => (exact[b] - sizes[b]) - (exact[a] - sizes[a]));
+    const spare = count - sizes.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < spare; i++) sizes[order[i]]++;
+    return sizes;
+  }
+
+  const groups = [6, 3, 2, 1].map((weight, i) => ({ weight, size: 0.6 + i * 0.35, speed: 1 }));
+  const result = document.querySelector('#result');
+  try {
+    let checks = 0;
+    for (let n = 1; n <= 4; n++) {
+      for (const count of [1, 7, 100, 301, 1500, 10000, 50000]) {
+        const sizes = allocate(count, groups.slice(0, n));
+        if (sizes.reduce((a, b) => a + b, 0) !== count) throw new Error('Lost population');
+        checks++;
+      }
+    }
+    const field = new Starfield('canvas', { autoStart: false, starCount: 1500, maxStarCount: 1200 });
+    let cursor = 0;
+    allocate(field.getStarCount(), groups).forEach((size, layer) => {
+      for (let i = 0; i < size; i++) {
+        const star = field.stars[cursor++];
+        star.z = star.startZ = (3 - layer) * 500 + Math.random() * 500;
+        star.baseSize *= groups[layer].size;
+      }
+    });
+    if (cursor !== 1200) throw new Error('Cap exceeded');
+    field._render();
+    result.textContent = 'Passed ' + checks + ' allocations. Static four-group study at 1,200 stars.';
+    window.addEventListener('pagehide', () => field.destroy(), { once: true });
+  } catch (error) {
+    result.textContent = error.stack;
+    throw error;
+  }
+</script>

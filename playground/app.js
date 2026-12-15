@@ -1,20 +1,17 @@
 import Starfield from '../src/index.js';
+import { backdrop } from '../src/scenes.js';
 import { scenes } from './scenes.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('starfield-canvas');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
-const defaults = {
-  ...scenes.Classic, debug: false, reducedMotion: 'system', autoStart: true,
-  pointerParallax: 0, resizeMode: 'window', pixelRatio: 1, targetFPS: 60, maxStarCount: 10000, deviceDetection: { mobile: 200, desktop: 500 },
-};
 const clone = value => JSON.parse(JSON.stringify(value));
-let options = clone(defaults);
+let options;
 let field;
-let preset = 'Classic';
+let preset = 'classic';
 let requested = 300;
-let gradient = options.background;
-let edited = false;
+let gradient = scenes.classic.background;
+
 const sliders = new Map();
 
 let poll;
@@ -28,18 +25,18 @@ function stats() {
     : field.getCurrentFPS() ? field.getCurrentFPS() + ' FPS' : 'Calibrating…';
   $('warp').disabled = !field.isRunning || reduced;
   $('cancel').disabled = !field._jump;
-  $('effective').textContent = 'Base ' + options.speed + ' · Current ' + field.effectiveSpeed.toFixed(2);
+  $('effective').textContent = 'Base ' + field.config.speed.toFixed(2) + ' · Current ' + field.effectiveSpeed.toFixed(2);
   $('pause').textContent = field.isRunning ? 'Pause' : 'Play';
   $('reduced').hidden = !reduced;
   $('resolution').textContent = canvas.width + ' × ' + canvas.height + ' · Canvas 2D · ' + field._ratio() + '×';
   const { trial, retryAt, reduceAt } = field.performanceStats;
-  const state = !field.isRunning || reduced ? 'Suspended'
+  const state = !field.isRunning || reduced || field._blend || field._jump || field._settleUntil ? 'Suspended'
     : options.starCount !== 'auto' ? 'Manual start · FPS protection on'
     : trial ? 'Testing ' + field.getStarCount() + ' stars'
     : field._activeTime < Math.max(retryAt, reduceAt) ? 'Cooling down'
     : field.getStarCount() === options.maxStarCount ? 'At cap' : 'Measuring';
   $('optimizer').textContent = state + ' · Target ' + options.targetFPS + ' FPS';
-  $('custom').textContent = edited ? 'Modified' : '';
+  $('custom').textContent = field._blend ? Math.round(field._blend.amount * 100) + '% blended' : '';
   $('count-help').textContent = options.starCount === 'auto'
     ? field.getStarCount() === options.maxStarCount
       ? options.maxStarCount < 50000
@@ -49,19 +46,21 @@ function stats() {
     : 'Raise Requested stars to add stars now, up to the population cap.';
 }
 
-function recreate() {
+function recreate(reset = false) {
+  const settings = reset ? {} : field?._overrides;
   field?.destroy();
-  field = new Starfield(canvas, options);
+  field = new Starfield(canvas, settings);
+  options = clone(field.config);
   stats();
 }
 
 // Keep the requested settings independent of the optimizer's live population.
-function apply(patch, custom = true) {
+function apply(patch) {
   try {
     field.updateConfig(patch);
-    Object.assign(options, patch);
+    options = clone(field._blend?.to ?? field.config);
     if (!field.isRunning) field._render();
-    if (custom) edited = true;
+    showOverrides();
     $('error').textContent = '';
     stats();
     return true;
@@ -140,11 +139,11 @@ slider('star-sliders', 'starColors.lightness', 'Lightness', 0, 100, 1);
 slider('ratio-settings', 'pixelRatio', 'Pixel ratio', 0.5, 3, 0.1);
 $('fit').onchange = e => {
   $('viewport').classList.toggle('embedded', e.target.value === 'container');
-  apply({ resizeMode: e.target.value }, false);
+  apply({ resizeMode: e.target.value });
 };
 $('deviceRatio').onchange = e => {
   $('ratio-settings').hidden = e.target.checked;
-  apply({ pixelRatio: e.target.checked ? 'device' : 1 }, false);
+  apply({ pixelRatio: e.target.checked ? 'device' : 1 });
   if (!e.target.checked) syncSliders();
 };
 slider('device', 'deviceDetection.mobile', 'Mobile count', 1, 10000, 1);
@@ -203,9 +202,9 @@ $('gradient').onchange = e => {
 $('grid').onchange = e => document.body.classList.toggle('grid', e.target.checked);
 $('overlay').onchange = e => { $('sample').hidden = !e.target.checked; };
 $('auto').onchange = e => { apply({ starCount: e.target.checked ? 'auto' : requested }); syncSliders(); };
-$('motion').onchange = e => apply({ reducedMotion: e.target.value }, false);
-for (const key of ['debug', 'autoStart']) $(key).onchange = e => apply({ [key]: e.target.checked }, false);
-$('restart').onclick = recreate;
+$('motion').onchange = e => apply({ reducedMotion: e.target.value });
+for (const key of ['debug', 'autoStart']) $(key).onchange = e => apply({ [key]: e.target.checked });
+$('restart').onclick = () => { recreate(); refresh(); };
 $('pause').onclick = () => { if (field.isRunning) field.stop(); else field.start(); stats(); };
 $('flyby').onclick = () => { apply({ speed: 4, trailEffect: 0.85 }); syncSliders(); };
 $('disable').onclick = () => {
@@ -213,18 +212,61 @@ $('disable').onclick = () => {
   syncSliders();
 };
 
+function showOverrides() {
+  const box = $('overrides');
+  box.replaceChildren();
+  for (const key of ['speed', 'glow', 'cameraDrift', 'starSize', 'starColors', 'starCount',
+    'background', 'nebula', 'trailEffect', 'focalLength']) {
+    if (!(key in field._overrides)) continue;
+    const button = document.createElement('button');
+    button.textContent = key + ' ×';
+    button.title = 'Restore ' + key + ' from the preset';
+    button.onclick = () => {
+      field.clearOverride(key);
+      if (!field.isRunning) field._render();
+      refresh();
+    };
+    box.append(button);
+  }
+  if (box.childElementCount) box.prepend('Retained edits ');
+}
+
+function clouds() {
+  $('cloud').checked = !!options.nebula;
+  $('cloud-settings').hidden = !options.nebula;
+  if (!options.nebula) return;
+  $('seed').value = options.nebula.seed;
+  $('opacity').value = options.nebula.opacity;
+  $('palette').value = options.nebula.colors.join(' ');
+}
+$('cloud').onchange = e => { apply({ nebula: e.target.checked }); clouds(); };
+for (const key of ['seed', 'opacity', 'palette']) {
+  $(key).onchange = () => {
+    const colors = $('palette').value.trim().split(/\s+/);
+    if (!colors.every(value => /^#[0-9a-f]{6}$/i.test(value))) {
+      $('error').textContent = 'Use six-digit hex colors separated by spaces.';
+    } else {
+      apply({ nebula: { seed: $('seed').valueAsNumber, opacity: $('opacity').valueAsNumber, colors } });
+    }
+    clouds();
+  };
+}
+
 function refresh() {
-  requested = options.starCount;
-  gradient = options.background;
-  $('gradient-editor').hidden = false;
-  $('gradient').checked = true;
-  $('auto').checked = false;
+  options = clone(field._blend?.to ?? field.config);
+  preset = options.preset;
+  if (options.starCount !== 'auto') requested = options.starCount;
+  gradient = options.background || scenes[preset].background;
+  $('gradient-editor').hidden = !options.background;
+  $('gradient').checked = !!options.background;
+  $('auto').checked = options.starCount === 'auto';
+  showOverrides();
+  clouds();
   $('motion').value = options.reducedMotion;
   $('fit').value = options.resizeMode;
   $('deviceRatio').checked = $('ratio-settings').hidden = options.pixelRatio === 'device';
   for (const key of ['debug', 'autoStart']) $(key).checked = options[key];
-  for (const button of $('presets').children) button.setAttribute('aria-pressed', button.textContent === preset);
-  edited = false;
+  for (const button of $('presets').children) button.setAttribute('aria-pressed', button.dataset.preset === preset);
   $('error').textContent = '';
   syncSliders();
   renderStops();
@@ -238,16 +280,21 @@ preview.height = 108;
 const ctx = preview.getContext('2d');
 for (const [name, scene] of Object.entries(scenes)) {
   const button = document.createElement('button');
-  button.textContent = name;
+  button.dataset.preset = name;
+  button.textContent = name[0].toUpperCase() + name.slice(1).replace('-', ' ');
   button.onclick = () => {
-    if (apply(clone(scene), false)) { preset = name; refresh(); }
+    if (!$('transition').reportValidity()) return;
+    try {
+      field.transitionTo(name, field.isRunning ? $('transition').valueAsNumber : 0);
+      if (!field.isRunning) field._render();
+      refresh();
+    } catch (error) {
+      $('error').textContent = error.message;
+    }
   };
-  const gradient = ctx.createRadialGradient(84, 54, 0, 84, 54, Math.max(preview.width, preview.height));
-  scene.background.colors.forEach(({ stop, color }) => gradient.addColorStop(stop, color));
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 168, 108);
+  ctx.drawImage(backdrop(scene, 168, 108), 0, 0);
   ctx.strokeStyle = 'hsl(' + scene.starColors.hue[0] + ' ' + scene.starColors.saturation + '% 82%)';
-  for (let i = 1; i < Math.min(140, scene.starCount / 6); i++) {
+  for (let i = 1; i < Math.min(140, (scene.starCount === 'auto' ? 500 : scene.starCount) / 6); i++) {
     const x = (i * 73.1) % 168 - 84;
     const y = (i * i * 19.17) % 108 - 54;
     ctx.globalAlpha = 0.22 + (i % 5) * 0.18;
@@ -263,15 +310,15 @@ for (const [name, scene] of Object.entries(scenes)) {
   $('presets').append(button);
 }
 $('reset').onclick = () => {
-  options = clone(defaults);
+  $('transition').value = 1000;
+  requested = 300;
   $('duration').value = 3000;
   $('intensity').value = 8;
   $('viewport').classList.remove('embedded');
-  preset = 'Classic';
   $('overlay').checked = $('grid').checked = false;
   document.body.classList.remove('grid');
   $('sample').hidden = true;
-  recreate();
+  recreate(true);
   refresh();
 };
 
@@ -300,7 +347,7 @@ $('code').onclick = () => {
       : '<canvas id="stars"></canvas>',
     '<script type="module">',
     "  import Starfield from '@byteventures/starfield';",
-    "  const field = new Starfield('#stars', " + JSON.stringify(options, null, 2).replaceAll('\n', '\n  ') + ');',
+    "  const field = new Starfield('#stars', " + JSON.stringify({ preset, ...field._overrides }, null, 2).replaceAll('\n', '\n  ') + ');',
     ...(options.autoStart ? [] : ['  // Call field.start() when ready.']),
     '</script>',
   ].join('\n');

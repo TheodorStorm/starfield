@@ -88,10 +88,20 @@ export interface DeviceDetection {
   desktop: number;
 }
 
+export type StarfieldPreset = 'classic' | 'deep-space' | 'hyperspace' | 'aurora' | 'retro' | 'minimal' | 'cinematic';
+
+export interface NebulaOptions {
+  seed?: number;
+  opacity?: number;
+  colors?: string[];
+}
+
 /**
  * Starfield configuration options
  */
 export interface StarfieldOptions {
+  preset?: StarfieldPreset;
+  nebula?: boolean | NebulaOptions;
   /** Depth-dependent pointer steering, 0 to 1. Defaults to 0. */
   pointerParallax?: number;
   /** Follow the window or the parent content box. Defaults to window. */
@@ -223,6 +233,9 @@ export default class Starfield {
   warp(options?: { duration?: number; intensity?: number }): void;
   cancelWarp(): void;
   readonly effectiveSpeed: number;
+  transitionTo(preset: StarfieldPreset, duration?: number): void;
+  clearOverride(key: 'starCount' | 'speed' | 'glow' | 'cameraDrift' | 'starSize' | 'starColors' |
+    'background' | 'nebula' | 'trailEffect' | 'focalLength'): void;
 
   /**
    * Stop the animation

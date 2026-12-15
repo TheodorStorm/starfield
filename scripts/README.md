@@ -17,7 +17,7 @@ The build generates the version information that Starfield logs in the browser, 
 ## Side Effects
 
 - The script overwrites `src/version.js` before copying files. [build.cjs:fs.writeFileSync]
-- It creates `dist/` if needed and rejects unexpected distribution files before copying the four allowed modules. It logs the version and build completion. [build.cjs:files] [build.cjs:console.log]
+- It creates `dist/` if needed and rejects unexpected distribution files before copying the allowlisted runtime and declaration files. It logs the version and build completion. [build.cjs:files] [build.cjs:console.log]
 
 ## Verification
 

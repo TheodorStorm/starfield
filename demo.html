@@ -25,8 +25,10 @@
       <button id="hide" aria-label="Hide controls" title="Hide controls">×</button>
     </div>
     <div class="scroll">
-      <div class="row"><h3>Preset previews</h3><span id="custom"></span></div>
-      <div id="presets" role="group" aria-label="Preset previews"></div>
+      <div class="row"><h3>Presets</h3><span id="custom"></span></div>
+      <div id="presets" role="group" aria-label="Presets"></div>
+      <label class="row">Transition (ms) <input id="transition" type="number" min="0" max="30000" step="1" value="1000" required></label>
+      <div id="overrides"></div>
       <nav aria-label="Settings">
         <button data-section="motion-settings" aria-pressed="true">Motion</button>
         <button data-section="stars">Stars</button>
@@ -67,6 +69,13 @@
           <p>Color, position and opacity</p>
           <div id="stops"></div>
           <button id="add">Add color stop</button>
+        </div>
+        <label class="row">Nebula <input id="cloud" type="checkbox"></label>
+        <div id="cloud-settings" hidden>
+          <label class="row">Seed <input type="number" id="seed" step="1" required></label>
+          <label class="row">Opacity <input type="number" id="opacity" min="0" max="1" step=".01" required></label>
+          <label class="row">Colors <input id="palette" type="text" aria-describedby="cloud-help"></label>
+          <p id="cloud-help">Enter up to eight hex colors separated by spaces.</p>
         </div>
         <label class="row">Preview transparency grid <input id="grid" type="checkbox"></label>
         <label class="row">Preview text overlay <input id="overlay" type="checkbox"></label>

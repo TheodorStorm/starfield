@@ -38,7 +38,7 @@
       const effects = { glow: 0.65, cameraDrift: 0.55, flyby: true };
       const options = effect === 'all' ? effects : Object.hasOwn(effects, effect) ? { [effect]: effects[effect] } : {};
       const { flyby, ...visuals } = options;
-      const population = mode === 'auto' ? {
+      const population = query.has('preset') ? { preset: query.get('preset') } : mode === 'auto' ? {
         starCount: 'auto', deviceDetection: { mobile: count, desktop: count },
       } : { starCount: count };
       field = new Starfield('canvas', { autoStart: false, ...population, reducedMotion: 'never', ...visuals,

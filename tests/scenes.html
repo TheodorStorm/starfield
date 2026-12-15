@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Scene transitions</title>
+<pre id="result">Checking scene pairs…</pre>
+<script type="module">
+  import Source from '../src/index.js';
+  import Built from '../dist/index.js';
+  import { presets } from '../src/scenes.js';
+
+  const result = document.querySelector('#result');
+  const names = Object.keys(presets);
+  let checks = 0;
+  function check(condition, message) {
+    if (!condition) throw new Error(message);
+    checks++;
+  }
+
+  function run(Field) {
+    const options = { autoStart: false, reducedMotion: 'never', maxStarCount: 400, pointerParallax: 0.3 };
+    const field = new Field(document.createElement('canvas'), options);
+    const expected = new Field(document.createElement('canvas'), options);
+    try {
+      for (const from of names) {
+        for (const to of names) {
+          field.updateConfig({ preset: from });
+          field.transitionTo(to);
+          field._advanceScene(500);
+          field._render();
+          check(field._blend.amount === 0.5 && field.getStarCount() <= 400, from + ' → ' + to);
+          field._advanceScene(500);
+          expected.updateConfig({ preset: to });
+          check(!field._blend && JSON.stringify(field.config) === JSON.stringify(expected.config) &&
+            field.getStarCount() === expected.getStarCount(), 'destination ' + to);
+          check(!!field._texture === !!field.config.nebula, 'texture lifetime');
+        }
+      }
+      field.updateConfig({ preset: 'aurora', nebula: { opacity: 0.2 }, starColors: { hue: [0, 360] } });
+      check(field.config.nebula.seed === 77, 'lost preset seed');
+      field.updateConfig({ nebula: { seed: 5 } });
+      field.updateConfig({ nebula: { opacity: 0.8 } });
+      check(field.config.nebula.seed === 5, 'lost custom seed');
+      const star = field.stars[0];
+      const hue = star.hue;
+      field.transitionTo('retro');
+      field._advanceScene(400);
+      const target = field._blend.target;
+      field.updateConfig({ speed: 3 });
+      check(star.hue === hue && field._blend.target === target && field._blend.elapsed === 400, 'live patch restarted blend');
+      field.clearOverride('nebula');
+      field.clearOverride('starColors');
+      field.updateConfig({ speed: 2, starColors: { saturation: 15 }, preset: 'minimal' });
+      field.transitionTo('aurora', 0);
+      check(field.config.speed === 2 && field.config.starColors.saturation === 15 &&
+        field.config.starColors.lightness === 78, 'partial overrides');
+      field.clearOverride('speed');
+      check(field.config.speed === 0.75, 'clearing speed');
+      field.transitionTo('retro');
+      field._advanceScene(400);
+      const visible = field.config.speed;
+      field.transitionTo('hyperspace');
+      check(field.config.speed === visible, 'interrupted speed jump');
+      field.resize();
+      field.updateConfig({ glow: 0.32 });
+      check(field.config.glow === 0.32 && field.config.speed === visible, 'live patch');
+      const current = field._blend;
+      for (const bad of [() => field.transitionTo('constructor'), () => field.transitionTo('classic', NaN),
+        () => field.transitionTo('classic', 30001), () => field.updateConfig({ nebula: { seed: 1.5 } }),
+        () => field.updateConfig({ nebula: { colors: ['bad-color'] } }),
+        () => field.updateConfig({ nebula: { opacity: 2 } })]) {
+        let rejected = false;
+        try { bad(); } catch { rejected = true; }
+        check(rejected && field._blend === current, 'invalid patch changed transition');
+      }
+      field.start();
+      field.warp();
+      field._advanceWarp(500);
+      field._advanceScene(500);
+      check(field.effectiveSpeed > field.config.speed && field.config.glow === 0.32, 'concurrent warp');
+      field.updateConfig({ reducedMotion: 'always' });
+      check(!field._blend && !field._jump && field.config.speed === 8, 'reduced motion');
+      field.transitionTo('classic');
+      check(!field._blend && field.config.preset === 'classic', 'static scene');
+      field.updateConfig({ background: false, nebula: true });
+      const first = field._texture.toDataURL();
+      field.updateConfig({ nebula: false });
+      check(!field._texture, 'disabled texture');
+      field.updateConfig({ nebula: { seed: 42 } });
+      check(field._texture.toDataURL() === first, 'non-deterministic seed');
+      field.updateConfig({ nebula: { seed: 5 } });
+      check(field._texture.toDataURL() !== first, 'seed ignored');
+    } finally {
+      field.destroy();
+      expected.destroy();
+    }
+    check(!field._texture && !field._blend && !field.animationId, 'scene teardown');
+  }
+  try {
+    for (const Field of [Source, Built]) run(Field);
+    result.textContent = 'Passed ' + checks + ' scene checks.';
+  } catch (error) {
+    result.textContent = error.stack;
+    throw error;
+  }
+</script>
